@@ -15,6 +15,7 @@ class TextViewerScreen extends StatelessWidget {
     required this.title,
     required this.text,
     required this.watermarkLabel,
+    this.notice,
     super.key,
   });
 
@@ -27,20 +28,42 @@ class TextViewerScreen extends StatelessWidget {
   /// Watermark text laid over the content.
   final String watermarkLabel;
 
+  /// Optional notice shown above the content — for example that the
+  /// preview is truncated because the file exceeds the in-memory
+  /// preview limit.
+  final String? notice;
+
   @override
   Widget build(BuildContext context) {
+    final String? notice = this.notice;
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: SecureScreen(
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                text,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 14),
-              ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (notice != null)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    child: Text(notice),
+                  ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      text,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
             WatermarkOverlay(label: watermarkLabel),
           ],

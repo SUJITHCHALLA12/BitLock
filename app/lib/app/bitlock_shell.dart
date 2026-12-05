@@ -57,6 +57,11 @@ class BitLockRoot extends StatefulWidget {
     this.events,
     this.incomingShares = const <ShareGrant>[],
     this.backendConfigured = false,
+    this.initialSettings = const BitLockSettingsData(),
+    this.onSettingsChanged,
+    this.onClearTempFiles,
+    this.shareLink,
+    this.onShareLinkConsumed,
     super.key,
   });
 
@@ -101,6 +106,26 @@ class BitLockRoot extends StatefulWidget {
   /// the preview is honest: share screens surface the
   /// not-configured state until real wiring lands.
   final bool backendConfigured;
+
+  /// Initial settings values for the shell's Settings tab.
+  final BitLockSettingsData initialSettings;
+
+  /// Observer notified when settings change in the shell.
+  final void Function(BitLockSettingsData data)? onSettingsChanged;
+
+  /// Deletes decrypted viewing temp files; forwarded to the
+  /// settings tab's clear action. When null, the action reports
+  /// zero, as in the UI preview (which never writes temp files).
+  final Future<int> Function()? onClearTempFiles;
+
+  /// A share link delivered by deep link, waiting to be routed to
+  /// the Received tab. Held (not dropped) while the flow is still
+  /// at splash, onboarding, or unlock.
+  final String? shareLink;
+
+  /// Called once the shell has routed [shareLink] to the Received
+  /// tab, so the holder can clear it.
+  final VoidCallback? onShareLinkConsumed;
 
   @override
   State<BitLockRoot> createState() => _BitLockRootState();
@@ -204,6 +229,11 @@ class _BitLockRootState extends State<BitLockRoot> {
           events: widget.events ?? _sampleEvents(),
           incomingShares: widget.incomingShares,
           backendConfigured: widget.backendConfigured,
+          initialSettings: widget.initialSettings,
+          onSettingsChanged: widget.onSettingsChanged,
+          onClearTempFiles: widget.onClearTempFiles,
+          shareLink: widget.shareLink,
+          onShareLinkConsumed: widget.onShareLinkConsumed,
           onLock: _lock,
           onOpenEntry: (VaultEntry entry) {
             widget.onOpenEntry?.call(context, entry);
@@ -264,6 +294,9 @@ class BitLockShell extends StatefulWidget {
     this.statusLabel,
     this.initialSettings = const BitLockSettingsData(),
     this.onSettingsChanged,
+    this.onClearTempFiles,
+    this.shareLink,
+    this.onShareLinkConsumed,
     super.key,
   });
 
@@ -311,6 +344,19 @@ class BitLockShell extends StatefulWidget {
   /// Optional observer notified when settings change.
   final void Function(BitLockSettingsData data)? onSettingsChanged;
 
+  /// Deletes decrypted viewing temp files and returns the count.
+  /// When null, the settings clear action reports zero.
+  final Future<int> Function()? onClearTempFiles;
+
+  /// A share link delivered by deep link: when it appears, the
+  /// shell switches to the Received tab and the link prefills the
+  /// redeem field. Routing never redeems by itself.
+  final String? shareLink;
+
+  /// Called once [shareLink] has been routed, so the holder can
+  /// clear it.
+  final VoidCallback? onShareLinkConsumed;
+
   @override
   State<BitLockShell> createState() => _BitLockShellState();
 }
@@ -318,11 +364,35 @@ class BitLockShell extends StatefulWidget {
 class _BitLockShellState extends State<BitLockShell> {
   int _index = 0;
   late BitLockSettingsData _settings;
+  String? _routedShareLink;
 
   @override
   void initState() {
     super.initState();
     _settings = widget.initialSettings;
+    _routeShareLink();
+  }
+
+  @override
+  void didUpdateWidget(BitLockShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _routeShareLink();
+  }
+
+  /// Routes a newly arrived share link to the Received tab, once
+  /// per distinct link. The consumed callback is deferred to after
+  /// the frame: it typically clears state in an ancestor, which
+  /// must not happen during this widget's mount or update.
+  void _routeShareLink() {
+    final String? link = widget.shareLink;
+    if (link != null && link != _routedShareLink) {
+      _routedShareLink = link;
+      _index = 3;
+      final VoidCallback? consumed = widget.onShareLinkConsumed;
+      if (consumed != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => consumed());
+      }
+    }
   }
 
   void _goTo(int index) {
@@ -381,6 +451,7 @@ class _BitLockShellState extends State<BitLockShell> {
       ReceivedFilesScreen(
         onRedeem: widget.onRedeem,
         incomingShares: widget.incomingShares,
+        initialLink: widget.shareLink,
       ),
       _SettingsTab(
         initial: _settings,
@@ -391,6 +462,7 @@ class _BitLockShellState extends State<BitLockShell> {
           });
           widget.onSettingsChanged?.call(data);
         },
+        onClearTempFiles: widget.onClearTempFiles,
         onLock: widget.onLock,
         shares: widget.shares,
         events: widget.events,
@@ -451,6 +523,7 @@ class _SettingsTab extends StatelessWidget {
     required this.onRevokeShare,
     required this.onCopyShareLink,
     required this.backendConfigured,
+    this.onClearTempFiles,
   });
 
   /// Initial settings values.
@@ -480,6 +553,11 @@ class _SettingsTab extends StatelessWidget {
   /// Whether the sharing backend is configured.
   final bool backendConfigured;
 
+  /// Deletes decrypted viewing temp files; null in the UI preview,
+  /// where no temp store exists and the action honestly reports
+  /// zero.
+  final Future<int> Function()? onClearTempFiles;
+
   @override
   Widget build(BuildContext context) {
     return Stack(
@@ -488,11 +566,7 @@ class _SettingsTab extends StatelessWidget {
           initial: initial,
           onChanged: onChanged,
           storageUsedLabel: storageUsedLabel,
-          onClearTempFiles: () async {
-            // No decrypted-temp store is wired in the UI preview, so
-            // there is honestly nothing to clear yet.
-            return 0;
-          },
+          onClearTempFiles: onClearTempFiles ?? () async => 0,
           onOpenAuditLog: () {
             Navigator.of(context).push(
               MaterialPageRoute<void>(

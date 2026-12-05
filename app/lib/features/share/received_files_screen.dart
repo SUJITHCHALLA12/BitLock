@@ -52,6 +52,7 @@ class ReceivedFilesScreen extends StatefulWidget {
   const ReceivedFilesScreen({
     required this.onRedeem,
     this.incomingShares = const <ShareGrant>[],
+    this.initialLink,
     super.key,
   });
 
@@ -61,6 +62,11 @@ class ReceivedFilesScreen extends StatefulWidget {
 
   /// Grants addressed to this user, as reported by the backend.
   final List<ShareGrant> incomingShares;
+
+  /// A share link delivered by a deep link, used to prefill the link
+  /// field. Prefilling never redeems by itself: the user still taps
+  /// Redeem and the backend still decides.
+  final String? initialLink;
 
   @override
   State<ReceivedFilesScreen> createState() => _ReceivedFilesScreenState();
@@ -73,6 +79,30 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
   bool _showPasscode = false;
   String? _formatError;
   RedeemResult? _result;
+  String? _appliedInitialLink;
+
+  @override
+  void initState() {
+    super.initState();
+    _applyInitialLink();
+  }
+
+  @override
+  void didUpdateWidget(ReceivedFilesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _applyInitialLink();
+  }
+
+  /// Prefills the link field when a new deep-link value arrives.
+  /// Each distinct link is applied once, so a rebuild cannot erase
+  /// edits the user made after the prefill.
+  void _applyInitialLink() {
+    final String? link = widget.initialLink;
+    if (link != null && link != _appliedInitialLink) {
+      _appliedInitialLink = link;
+      _linkController.text = link;
+    }
+  }
 
   @override
   void dispose() {

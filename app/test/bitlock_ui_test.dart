@@ -1,3 +1,5 @@
+import 'package:bitlock_app/app/bitlock_shell.dart';
+import 'package:bitlock_app/app/deep_link_service.dart';
 import 'package:bitlock_app/features/audit/audit_log_screen.dart';
 import 'package:bitlock_app/features/dashboard/dashboard_screen.dart';
 import 'package:bitlock_app/features/onboarding/create_vault_screen.dart';
@@ -262,5 +264,67 @@ void main() {
     expect(find.text('passport-scan.png'), findsOneWidget);
     expect(find.text('land-records.pdf'), findsNothing);
     expect(find.text('recovery-codes.txt'), findsNothing);
+  });
+
+  test('share link shape validation accepts only bitlock share links',
+      () {
+    expect(
+      DeepLinkService.isShareLink('bitlock://share/abc123'),
+      isTrue,
+    );
+    expect(DeepLinkService.isShareLink('bitlock://share/'), isFalse);
+    expect(DeepLinkService.isShareLink('bitlock://share/a/b'), isFalse);
+    expect(DeepLinkService.isShareLink('bitlock://other/abc'), isFalse);
+    expect(
+      DeepLinkService.isShareLink('https://example.com/share/abc'),
+      isFalse,
+    );
+    expect(DeepLinkService.isShareLink('not a link'), isFalse);
+  });
+
+  testWidgets('a delivered share link routes the shell to Received '
+      'and prefills the link', (tester) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var consumed = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: BitLockShell(
+          entries: const <VaultEntry>[],
+          shares: const <ShareGrant>[],
+          events: const <AuditLogEntry>[],
+          onLock: () {},
+          onOpenEntry: (_) {},
+          onAddFile: () {},
+          onRevokeShare: (_) async => false,
+          onCopyShareLink: (_) {},
+          onRedeem: (_, __) async => RedeemResult.backendUnavailable,
+          backendConfigured: false,
+          shareLink: 'bitlock://share/tok123',
+          onShareLinkConsumed: () {
+            consumed = true;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // The shell selected the Received tab (index 3).
+    final NavigationBar bar =
+        tester.widget<NavigationBar>(find.byType(NavigationBar));
+    expect(bar.selectedIndex, 3);
+    expect(consumed, isTrue);
+    // The redeem field is prefilled with the delivered link — and
+    // nothing has been redeemed automatically.
+    final List<TextField> fields =
+        tester.widgetList<TextField>(find.byType(TextField)).toList();
+    expect(
+      fields.any(
+        (TextField f) => f.controller?.text == 'bitlock://share/tok123',
+      ),
+      isTrue,
+    );
+    expect(find.text('Redeem link'), findsOneWidget);
   });
 }
