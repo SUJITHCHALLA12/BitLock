@@ -48,6 +48,9 @@ class BitLockRoot extends StatefulWidget {
   const BitLockRoot({
     this.onCreateVault,
     this.onUnlockVault,
+    this.onOpenEntry,
+    this.onAddFile,
+    this.onLockVault,
     this.hasVault = false,
     this.entries,
     this.shares,
@@ -64,6 +67,20 @@ class BitLockRoot extends StatefulWidget {
   /// Attempts to unlock with a password. Returns `true` on success.
   /// When null, a UI-preview default is used.
   final Future<bool> Function(String password)? onUnlockVault;
+
+  /// Opens a vault entry (decrypt and route to its viewer). Supplied
+  /// by the production wiring; when null, opening an entry does
+  /// nothing, as in the UI preview.
+  final Future<void> Function(BuildContext context, VaultEntry entry)?
+      onOpenEntry;
+
+  /// Starts the add-file flow. Supplied by the production wiring;
+  /// when null, the add action does nothing, as in the UI preview.
+  final Future<void> Function(BuildContext context)? onAddFile;
+
+  /// Notified when the user locks the vault, so the wiring layer can
+  /// drop session state (keys, cached entries) at the same moment.
+  final VoidCallback? onLockVault;
 
   /// Whether a vault already exists on this device (returning user).
   final bool hasVault;
@@ -99,6 +116,18 @@ class _BitLockRootState extends State<BitLockRoot> {
     _hasVault = widget.hasVault;
   }
 
+  @override
+  void didUpdateWidget(BitLockRoot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The production wiring learns whether a vault exists
+    // asynchronously; adopt the answer while the flow is still at the
+    // splash or onboarding stage.
+    if (widget.hasVault != oldWidget.hasVault &&
+        (_stage == _RootStage.splash || _stage == _RootStage.onboarding)) {
+      _hasVault = widget.hasVault;
+    }
+  }
+
   Future<bool> _createVault(String password) async {
     final Future<bool> Function(String)? create = widget.onCreateVault;
     // UI-preview default: accepts any non-empty password. Real wiring
@@ -131,6 +160,7 @@ class _BitLockRootState extends State<BitLockRoot> {
   }
 
   void _lock() {
+    widget.onLockVault?.call();
     setState(() {
       _stage = _RootStage.unlock;
     });
@@ -175,8 +205,12 @@ class _BitLockRootState extends State<BitLockRoot> {
           incomingShares: widget.incomingShares,
           backendConfigured: widget.backendConfigured,
           onLock: _lock,
-          onOpenEntry: (_) {},
-          onAddFile: () {},
+          onOpenEntry: (VaultEntry entry) {
+            widget.onOpenEntry?.call(context, entry);
+          },
+          onAddFile: () {
+            widget.onAddFile?.call(context);
+          },
           onRevokeShare: (_) async => widget.backendConfigured,
           onCopyShareLink: (_) {},
           onRedeem: (_, __) async => widget.backendConfigured

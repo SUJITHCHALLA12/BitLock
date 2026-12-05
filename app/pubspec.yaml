@@ -7,6 +7,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  bitlock_core:
+    path: ../packages/bitlock_core
+  crypto: ^3.0.3
+  file_picker: ^8.1.2
+  path_provider: ^2.1.0
+  pdfx: ^2.6.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
