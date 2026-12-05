@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../app/share_link.dart';
 import '../../data/remote/cloud_service.dart';
 import '../../theme/bitlock_theme.dart';
 import '../../widgets/bitlock_widgets.dart';
@@ -59,6 +60,7 @@ class ReceivedFilesScreen extends StatefulWidget {
     required this.onRedeem,
     this.incomingShares = const <ShareGrant>[],
     this.initialLink,
+    this.initialPackagePath,
     this.onPickSharePackage,
     this.onRedeemPackage,
     this.onFetchCloudShare,
@@ -76,6 +78,12 @@ class ReceivedFilesScreen extends StatefulWidget {
   /// Redeem and the credential still has to authenticate the
   /// package.
   final String? initialLink;
+
+  /// A share package file delivered by another app (the recipient
+  /// opened a `.bitlock` attachment with BitLock), used to preselect
+  /// the package. Preselecting never redeems by itself: the user
+  /// still enters the code or passcode and taps Redeem.
+  final String? initialPackagePath;
 
   /// Lets the user pick a received share package file, returning
   /// its path or null when cancelled. When null, no package picker
@@ -113,18 +121,21 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
   String? _fetchNote;
   RedeemResult? _result;
   String? _appliedInitialLink;
+  String? _appliedInitialPackagePath;
   String? _packagePath;
 
   @override
   void initState() {
     super.initState();
     _applyInitialLink();
+    _applyInitialPackagePath();
   }
 
   @override
   void didUpdateWidget(ReceivedFilesScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     _applyInitialLink();
+    _applyInitialPackagePath();
   }
 
   /// Prefills the link field when a new deep-link value arrives.
@@ -138,6 +149,18 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
     }
   }
 
+  /// Preselects the package when a new incoming file arrives.
+  /// Each distinct path is applied once, mirroring the link
+  /// prefill, so a rebuild cannot undo a package the user picked
+  /// afterwards.
+  void _applyInitialPackagePath() {
+    final String? path = widget.initialPackagePath;
+    if (path != null && path != _appliedInitialPackagePath) {
+      _appliedInitialPackagePath = path;
+      _packagePath = path;
+    }
+  }
+
   @override
   void dispose() {
     _linkController.dispose();
@@ -146,29 +169,13 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
     super.dispose();
   }
 
-  /// Local syntax check only: a `bitlock://share/<token>` deep link,
-  /// or an `https://` link with a token segment. Authorization is
-  /// never inferred from this check — the credential still has to
+  /// Local syntax check only: a `bitlock://share/<token>` deep
+  /// link, the https share landing URL, or a bare share code —
+  /// the shapes [ShareLinks] recognises. Authorization is never
+  /// inferred from this check — the credential still has to
   /// authenticate the package at redemption.
-  static bool _looksLikeShareLink(String raw) {
-    final String link = raw.trim();
-    if (link.isEmpty || link.contains(' ')) {
-      return false;
-    }
-    const String prefix = 'bitlock://share/';
-    if (link.startsWith(prefix)) {
-      final String token = link.substring(prefix.length);
-      return token.isNotEmpty && !token.contains('/');
-    }
-    if (link.startsWith('https://')) {
-      final Uri? uri = Uri.tryParse(link);
-      if (uri == null || uri.host.isEmpty) {
-        return false;
-      }
-      return uri.pathSegments.isNotEmpty && uri.pathSegments.last.isNotEmpty;
-    }
-    return false;
-  }
+  static bool _looksLikeShareLink(String raw) =>
+      ShareLinks.acceptsInput(raw);
 
   Future<void> _pickPackage() async {
     final Future<String?> Function()? pick = widget.onPickSharePackage;
@@ -280,10 +287,11 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
         children: <Widget>[
           const Text(
             'Open a file someone shared with you: choose the share '
-            'package file you received, then enter its passcode — or '
-            'paste the share link when the sender set no passcode. '
-            'The package is decrypted on this device and imported '
-            'into your vault.',
+            'package file you received (or open the .bitlock '
+            'attachment with BitLock and it lands here), then enter '
+            'its passcode — or paste the share link or code when '
+            'the sender set no passcode. The package is decrypted '
+            'on this device and imported into your vault.',
           ),
           if (widget.onPickSharePackage != null) ...<Widget>[
             const SizedBox(height: 16),
@@ -345,8 +353,8 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
             autocorrect: false,
             enableSuggestions: false,
             decoration: InputDecoration(
-              labelText: 'Share link',
-              hintText: 'bitlock://share/…',
+              labelText: 'Share link or code',
+              hintText: 'bitlock://share/… or the share code',
               errorText: _formatError,
             ),
           ),

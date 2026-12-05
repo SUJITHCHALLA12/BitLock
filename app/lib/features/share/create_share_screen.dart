@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../app/share_link.dart';
 import '../../theme/bitlock_theme.dart';
 import '../../widgets/bitlock_widgets.dart';
 import 'share_models.dart';
@@ -36,6 +37,7 @@ class CreateShareScreen extends StatefulWidget {
     required this.fileName,
     required this.onCreate,
     this.onUploadForRecipient,
+    this.onSendPackageFile,
     super.key,
   });
 
@@ -47,11 +49,17 @@ class CreateShareScreen extends StatefulWidget {
   final Future<String?> Function(ShareDraft draft) onCreate;
 
   /// Uploads the just-created package to the cloud relay and
-  /// returns the share code the recipient fetches with, or null
-  /// when the upload failed or the cloud is unavailable. When
-  /// null, no upload action is offered — the local hand-off flow
-  /// is unchanged.
-  final Future<String?> Function()? onUploadForRecipient;
+  /// returns the outcome: the share code the recipient fetches
+  /// with, or the specific reason the upload failed. When null,
+  /// no upload action is offered — the local hand-off flow is
+  /// unchanged.
+  final Future<ShareUploadResult> Function()? onUploadForRecipient;
+
+  /// Sends the just-created encrypted package file through the
+  /// platform share sheet (WhatsApp, Telegram, …) as a document
+  /// attachment. Returns null on success or a plain-language
+  /// error to show. When null, no send-file action is offered.
+  final Future<String?> Function()? onSendPackageFile;
 
   @override
   State<CreateShareScreen> createState() => _CreateShareScreenState();
@@ -71,6 +79,8 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
   bool _uploading = false;
   String? _cloudCode;
   String? _cloudError;
+  bool _sendingFile = false;
+  String? _fileError;
 
   @override
   void dispose() {
@@ -128,18 +138,64 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
     });
   }
 
-  Future<void> _copyLink() async {
+  /// The value the created link carries (token or grant id), used
+  /// to build the share message and the https link. Null only when
+  /// the link has an unexpected shape, in which case the raw link
+  /// is shown as before.
+  String? get _createdValue {
     final String? link = _createdLink;
-    if (link == null) {
+    return link == null ? null : ShareLinks.valueFrom(link);
+  }
+
+  Future<void> _copyLink() async {
+    final String? value = _createdValue;
+    if (value == null) {
       return;
     }
-    await Clipboard.setData(ClipboardData(text: link));
+    await Clipboard.setData(
+      ClipboardData(text: ShareLinks.webLink(value)),
+    );
     if (!mounted) {
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Share link copied')),
     );
+  }
+
+  Future<void> _copyShareMessage() async {
+    final String? value = _createdValue;
+    if (value == null) {
+      return;
+    }
+    await Clipboard.setData(
+      ClipboardData(text: ShareLinks.shareMessage(value)),
+    );
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Share message copied')),
+    );
+  }
+
+  Future<void> _sendPackageFile() async {
+    final send = widget.onSendPackageFile;
+    if (send == null || _sendingFile) {
+      return;
+    }
+    setState(() {
+      _sendingFile = true;
+      _fileError = null;
+    });
+    final String? error = await send();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _sendingFile = false;
+      _fileError = error;
+    });
   }
 
   Future<void> _uploadForRecipient() async {
@@ -151,18 +207,14 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
       _uploading = true;
       _cloudError = null;
     });
-    final String? code = await upload();
+    final ShareUploadResult result = await upload();
     if (!mounted) {
       return;
     }
     setState(() {
       _uploading = false;
-      if (code == null) {
-        _cloudError = 'Upload failed. Check your connection, and '
-            'that cloud backup is enabled in Settings.';
-      } else {
-        _cloudCode = code;
-      }
+      _cloudCode = result.code;
+      _cloudError = result.error;
     });
   }
 
@@ -177,6 +229,22 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
     }
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Share code copied')),
+    );
+  }
+
+  Future<void> _copyCloudMessage() async {
+    final String? code = _cloudCode;
+    if (code == null) {
+      return;
+    }
+    await Clipboard.setData(
+      ClipboardData(text: ShareLinks.cloudShareMessage(code)),
+    );
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Share message copied')),
     );
   }
 
@@ -405,22 +473,70 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    Text(link),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Anyone with the share package and this '
-                      'passcode (if set) can open the file. When no '
-                      'passcode is set, this link is itself the key — '
-                      'treat it like a secret, and send the package '
-                      'file to the recipient separately.',
-                      style: TextStyle(fontSize: 12),
-                    ),
+                    if (_createdValue != null) ...<Widget>[
+                      SelectableText(
+                        ShareLinks.shareMessage(_createdValue!),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Send this message to the recipient. The '
+                        'link opens a page that shows the code and '
+                        'an "Open in BitLock" button; the code on '
+                        'its own works too — the recipient pastes '
+                        'it in BitLock → Received. When no passcode '
+                        'is set, the code is itself the key: treat '
+                        'the message like a secret.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ] else
+                      Text(link),
                     const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: _copyLink,
-                      icon: const Icon(Icons.copy_outlined),
-                      label: const Text('Copy link'),
+                    Wrap(
+                      spacing: 8,
+                      children: <Widget>[
+                        OutlinedButton.icon(
+                          onPressed: _copyShareMessage,
+                          icon: const Icon(Icons.copy_outlined),
+                          label: const Text('Copy share message'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _copyLink,
+                          icon: const Icon(Icons.link_outlined),
+                          label: const Text('Copy link'),
+                        ),
+                      ],
                     ),
+                    if (widget.onSendPackageFile != null) ...<Widget>[
+                      const SizedBox(height: 16),
+                      const Divider(),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'The link is the key, not the file: the '
+                        'recipient also needs the encrypted package. '
+                        'Send it as a document attachment — it is '
+                        'still encrypted, and opens only in BitLock '
+                        'with the code or passcode.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _sendingFile ? null : _sendPackageFile,
+                        icon: const Icon(Icons.ios_share_outlined),
+                        label: Text(
+                          _sendingFile ? 'Preparing…' : 'Share file via…',
+                        ),
+                      ),
+                      if (_fileError != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text(
+                          _fileError!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ],
                     if (widget.onUploadForRecipient != null) ...<Widget>[
                       const SizedBox(height: 16),
                       const Divider(),
@@ -429,12 +545,51 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                         'Or upload the encrypted package for the '
                         'recipient: they fetch it with a share code '
                         'instead of receiving the package file. The '
-                        'cloud only ever holds the encrypted package.',
+                        'cloud only ever holds the encrypted package '
+                        '— never the file, a password, or a key.',
                         style: TextStyle(fontSize: 12),
                       ),
                       const SizedBox(height: 12),
-                      if (_cloudCode != null) ...<Widget>[
-                        Text(
+                      if (_uploading) ...<Widget>[
+                        const Row(
+                          children: <Widget>[
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                              ),
+                            ),
+                            SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'Uploading the encrypted package… '
+                                'the share code appears here when '
+                                'the upload finishes. Until then '
+                                'this share is not fetchable yet.',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ] else if (_cloudCode != null) ...<Widget>[
+                        const Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.cloud_done_outlined,
+                              color: BitLockColors.success,
+                            ),
+                            SizedBox(width: 8),
+                            Text(
+                              'Uploaded',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        SelectableText(
                           _cloudCode!,
                           style: const TextStyle(
                             fontWeight: FontWeight.w600,
@@ -442,27 +597,41 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                         ),
                         const SizedBox(height: 8),
                         const Text(
-                          'Give the recipient this share code. With '
-                          'no passcode set, the code both fetches and '
-                          'opens the package — treat it like the '
-                          'link. With a passcode, the code only '
-                          'fetches; the passcode still opens it.',
+                          'Give the recipient this share code. '
+                          'They open BitLock → Received → "Fetch '
+                          'with a share code" and paste it: the '
+                          'package downloads, still encrypted, and '
+                          'opens on their device. With no passcode '
+                          'set, the code both fetches and opens '
+                          'the package — treat it like the link. '
+                          'With a passcode, the code only fetches; '
+                          'the passcode still opens it.',
                           style: TextStyle(fontSize: 12),
                         ),
                         const SizedBox(height: 12),
-                        OutlinedButton.icon(
-                          onPressed: _copyCloudCode,
-                          icon: const Icon(Icons.copy_outlined),
-                          label: const Text('Copy share code'),
+                        Wrap(
+                          spacing: 8,
+                          children: <Widget>[
+                            OutlinedButton.icon(
+                              onPressed: _copyCloudMessage,
+                              icon: const Icon(Icons.copy_outlined),
+                              label: const Text('Copy share message'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _copyCloudCode,
+                              icon: const Icon(Icons.key_outlined),
+                              label: const Text('Copy share code'),
+                            ),
+                          ],
                         ),
                       ] else ...<Widget>[
                         OutlinedButton.icon(
-                          onPressed: _uploading ? null : _uploadForRecipient,
+                          onPressed: _uploadForRecipient,
                           icon: const Icon(Icons.cloud_upload_outlined),
                           label: Text(
-                            _uploading
-                                ? 'Uploading…'
-                                : 'Upload for recipient',
+                            _cloudError == null
+                                ? 'Upload for recipient'
+                                : 'Try upload again',
                           ),
                         ),
                         if (_cloudError != null) ...<Widget>[

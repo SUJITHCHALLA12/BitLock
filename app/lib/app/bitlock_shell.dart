@@ -63,6 +63,8 @@ class BitLockRoot extends StatefulWidget {
     this.onClearTempFiles,
     this.shareLink,
     this.onShareLinkConsumed,
+    this.sharePackagePath,
+    this.onSharePackageConsumed,
     this.onRevokeShare,
     this.onCopyShareLink,
     this.onPickSharePackage,
@@ -136,6 +138,15 @@ class BitLockRoot extends StatefulWidget {
   /// Called once the shell has routed [shareLink] to the Received
   /// tab, so the holder can clear it.
   final VoidCallback? onShareLinkConsumed;
+
+  /// A share package file delivered by another app, waiting to be
+  /// routed to the Received tab. Held (not dropped) while the flow
+  /// is still at splash, onboarding, or unlock.
+  final String? sharePackagePath;
+
+  /// Called once the shell has routed [sharePackagePath] to the
+  /// Received tab, so the holder can clear it.
+  final VoidCallback? onSharePackageConsumed;
 
   /// Revokes a share grant. Supplied by the production wiring;
   /// when null, the preview default reports success only when
@@ -283,6 +294,8 @@ class _BitLockRootState extends State<BitLockRoot> {
           onClearTempFiles: widget.onClearTempFiles,
           shareLink: widget.shareLink,
           onShareLinkConsumed: widget.onShareLinkConsumed,
+          sharePackagePath: widget.sharePackagePath,
+          onSharePackageConsumed: widget.onSharePackageConsumed,
           onLock: _lock,
           onOpenEntry: (VaultEntry entry) {
             widget.onOpenEntry?.call(context, entry);
@@ -354,6 +367,8 @@ class BitLockShell extends StatefulWidget {
     this.onClearTempFiles,
     this.shareLink,
     this.onShareLinkConsumed,
+    this.sharePackagePath,
+    this.onSharePackageConsumed,
     this.onPickSharePackage,
     this.onRedeemPackage,
     this.cloudConfigured = false,
@@ -420,6 +435,15 @@ class BitLockShell extends StatefulWidget {
   /// clear it.
   final VoidCallback? onShareLinkConsumed;
 
+  /// A share package file delivered by another app: when it
+  /// appears, the shell switches to the Received tab and the
+  /// package is preselected. Routing never redeems by itself.
+  final String? sharePackagePath;
+
+  /// Called once [sharePackagePath] has been routed, so the
+  /// holder can clear it.
+  final VoidCallback? onSharePackageConsumed;
+
   /// Lets the user pick a received share package file; forwarded
   /// to the Received tab. Null in the UI preview.
   final Future<String?> Function()? onPickSharePackage;
@@ -456,18 +480,21 @@ class _BitLockShellState extends State<BitLockShell> {
   int _index = 0;
   late BitLockSettingsData _settings;
   String? _routedShareLink;
+  String? _routedSharePackagePath;
 
   @override
   void initState() {
     super.initState();
     _settings = widget.initialSettings;
     _routeShareLink();
+    _routeSharePackage();
   }
 
   @override
   void didUpdateWidget(BitLockShell oldWidget) {
     super.didUpdateWidget(oldWidget);
     _routeShareLink();
+    _routeSharePackage();
   }
 
   /// Routes a newly arrived share link to the Received tab, once
@@ -480,6 +507,21 @@ class _BitLockShellState extends State<BitLockShell> {
       _routedShareLink = link;
       _index = 3;
       final VoidCallback? consumed = widget.onShareLinkConsumed;
+      if (consumed != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => consumed());
+      }
+    }
+  }
+
+  /// Routes a newly arrived share package file to the Received
+  /// tab, once per distinct path — the mirror of
+  /// [_routeShareLink] for files handed over by other apps.
+  void _routeSharePackage() {
+    final String? path = widget.sharePackagePath;
+    if (path != null && path != _routedSharePackagePath) {
+      _routedSharePackagePath = path;
+      _index = 3;
+      final VoidCallback? consumed = widget.onSharePackageConsumed;
       if (consumed != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) => consumed());
       }
@@ -543,6 +585,7 @@ class _BitLockShellState extends State<BitLockShell> {
         onRedeem: widget.onRedeem,
         incomingShares: widget.incomingShares,
         initialLink: widget.shareLink,
+        initialPackagePath: widget.sharePackagePath,
         onPickSharePackage: widget.onPickSharePackage,
         onRedeemPackage: widget.onRedeemPackage,
         onFetchCloudShare: widget.onFetchCloudShare,
