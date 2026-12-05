@@ -5,6 +5,18 @@ plugins {
     id "dev.flutter.flutter-gradle-plugin"
 }
 
+// Release signing comes from app/android/key.properties (git-ignored,
+// restored in CI from repository secrets). Without that file the build
+// falls back to the debug key so local debug workflows keep working —
+// but a debug-signed APK must never be distributed: the debug key is
+// regenerated per machine/CI runner, so debug-signed builds cannot
+// update one another and uninstalling wipes the app's vault data.
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('key.properties')
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
 android {
     namespace = "com.sujithchalla.bitlock"
     compileSdk = flutter.compileSdkVersion
@@ -28,11 +40,20 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        release {
+            keyAlias keystoreProperties['keyAlias']
+            keyPassword keystoreProperties['keyPassword']
+            storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
+            storePassword keystoreProperties['storePassword']
+        }
+    }
+
     buildTypes {
         release {
-            // Debug signing is fine for personal test installs.
-            // For Play Store distribution, configure a real keystore here.
-            signingConfig = signingConfigs.debug
+            // Stable release key when key.properties is present (CI and
+            // release machines); debug key only as a local fallback.
+            signingConfig = keystorePropertiesFile.exists() ? signingConfigs.release : signingConfigs.debug
         }
     }
 }
