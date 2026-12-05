@@ -31,6 +31,38 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="bitlock" android:host="share"/>
             </intent-filter>
+            <!-- The https share landing URL (the credential rides in
+                 the URL fragment, which the page's script reads
+                 locally; its "Open in BitLock" button is the
+                 reliable bridge — this filter additionally lets
+                 Android offer BitLock for the link where the
+                 platform supports it). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https"
+                      android:host="sujithchalla12.github.io"
+                      android:pathPrefix="/BitLock/share"/>
+            </intent-filter>
+            <!-- Received share packages: a .bitlock file attached in
+                 a messaging app and opened with BitLock. Android
+                 cannot filter content URIs by file extension, so
+                 the generic binary MIME type is declared; the app
+                 screens the container header on arrival and refuses
+                 anything that is not a BitLock package. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/>
+                <data android:scheme="file"/>
+                <data android:mimeType="application/octet-stream"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/octet-stream"/>
+            </intent-filter>
         </activity>
         <!-- Flutter embedding v2 -->
         <meta-data
