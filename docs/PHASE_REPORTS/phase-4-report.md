@@ -82,12 +82,25 @@ Local, this machine (Flutter 3.50.2 local toolchain):
 - Secret scan: `bash scripts/check_secrets.sh` →
   `Secrets hygiene scan passed (via rg).`
 
-CI read-back (GitHub Actions, read from the run pages):
+CI read-back (GitHub Actions, read from the run pages and the
+Actions API):
 
-- CI #51 (`cd5dc98`), CI #52 (`921aa48`), CI #53 (`1f14529`):
+- CI #51 (`cd5dc98`), CI #52 (`921aa48`), CI #53 (`1f14529`),
+  CI #54 (`0014dc7`), CI #55 (`d9291c3`, this report's commit):
   **Success**.
-- Build APK #18 (`cd5dc98`), #19 (`921aa48`), #20 (`1f14529`):
-  **Success**.
+- Build APK #18 (`cd5dc98`) and #20 (`1f14529`): **Success**.
+- Build APK #19 (`921aa48`, the intermediate Batch D commit)
+  **failed** at its `flutter build apk --release` step after
+  ~40 s. The job's raw log needs authenticated access and could
+  not be read from this environment, so the precise cause is
+  unverified. Two facts bound it: CI #52 on the same commit was
+  green (analyze + full test suite), and Build APK #20 — a strict
+  superset of that tree, with the cloud layer by then fully wired
+  into the app — succeeded and produced the verified APK below.
+  That pattern is consistent with a transient runner/build
+  failure rather than a code defect; it is recorded here rather
+  than smoothed over, and if it recurs on a future push the log
+  should be pulled from an authenticated session.
 - The `latest` release APK built from `1f14529` was downloaded and
   verified locally with `apksigner`: versionName `0.2.0`,
   versionCode 2, 51,116,225 bytes, signer certificate DN
