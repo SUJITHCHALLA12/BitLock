@@ -40,6 +40,8 @@ class SettingsStore {
         notificationsEnabled: decoded['notificationsEnabled'] as bool? ??
             defaults.notificationsEnabled,
         darkTheme: decoded['darkTheme'] as bool? ?? defaults.darkTheme,
+        cloudEnabled:
+            decoded['cloudEnabled'] as bool? ?? defaults.cloudEnabled,
       );
     } on Object {
       return const BitLockSettingsData();
@@ -56,6 +58,7 @@ class SettingsStore {
         'biometricUnlock': data.biometricUnlock,
         'notificationsEnabled': data.notificationsEnabled,
         'darkTheme': data.darkTheme,
+        'cloudEnabled': data.cloudEnabled,
       }),
       flush: true,
     );

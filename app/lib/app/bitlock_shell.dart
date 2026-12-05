@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/remote/cloud_service.dart';
 import '../features/audit/audit_log_screen.dart';
 import '../features/dashboard/dashboard_screen.dart';
 import '../features/onboarding/create_vault_screen.dart';
@@ -66,6 +67,11 @@ class BitLockRoot extends StatefulWidget {
     this.onCopyShareLink,
     this.onPickSharePackage,
     this.onRedeemPackage,
+    this.cloudConfigured = false,
+    this.onCloudBackUp,
+    this.onCloudRestore,
+    this.onCloudListBackups,
+    this.onFetchCloudShare,
     super.key,
   });
 
@@ -155,6 +161,24 @@ class BitLockRoot extends StatefulWidget {
     String? passcode,
     String packagePath,
   )? onRedeemPackage;
+
+  /// Whether this build carries cloud configuration; forwarded to
+  /// the shell's Settings and Received tabs.
+  final bool cloudConfigured;
+
+  /// Cloud backup action for the Settings tab; see
+  /// [SettingsScreen.onCloudBackUp].
+  final Future<String> Function()? onCloudBackUp;
+
+  /// Cloud restore action for the Settings tab.
+  final Future<String> Function()? onCloudRestore;
+
+  /// Cloud backup listing for the Settings tab.
+  final Future<List<CloudObjectInfo>> Function()? onCloudListBackups;
+
+  /// Fetches a share package by cloud share code for the Received
+  /// tab; null when the cloud relay is not wired.
+  final Future<CloudShareFetch?> Function(String code)? onFetchCloudShare;
 
   @override
   State<BitLockRoot> createState() => _BitLockRootState();
@@ -274,6 +298,11 @@ class _BitLockRootState extends State<BitLockRoot> {
               : RedeemResult.backendUnavailable,
           onPickSharePackage: widget.onPickSharePackage,
           onRedeemPackage: widget.onRedeemPackage,
+          cloudConfigured: widget.cloudConfigured,
+          onCloudBackUp: widget.onCloudBackUp,
+          onCloudRestore: widget.onCloudRestore,
+          onCloudListBackups: widget.onCloudListBackups,
+          onFetchCloudShare: widget.onFetchCloudShare,
         );
     }
   }
@@ -327,6 +356,11 @@ class BitLockShell extends StatefulWidget {
     this.onShareLinkConsumed,
     this.onPickSharePackage,
     this.onRedeemPackage,
+    this.cloudConfigured = false,
+    this.onCloudBackUp,
+    this.onCloudRestore,
+    this.onCloudListBackups,
+    this.onFetchCloudShare,
     super.key,
   });
 
@@ -397,6 +431,22 @@ class BitLockShell extends StatefulWidget {
     String? passcode,
     String packagePath,
   )? onRedeemPackage;
+
+  /// Whether this build carries cloud configuration.
+  final bool cloudConfigured;
+
+  /// Cloud backup action for the Settings tab.
+  final Future<String> Function()? onCloudBackUp;
+
+  /// Cloud restore action for the Settings tab.
+  final Future<String> Function()? onCloudRestore;
+
+  /// Cloud backup listing for the Settings tab.
+  final Future<List<CloudObjectInfo>> Function()? onCloudListBackups;
+
+  /// Fetches a share package by cloud share code; forwarded to
+  /// the Received tab.
+  final Future<CloudShareFetch?> Function(String code)? onFetchCloudShare;
 
   @override
   State<BitLockShell> createState() => _BitLockShellState();
@@ -495,6 +545,7 @@ class _BitLockShellState extends State<BitLockShell> {
         initialLink: widget.shareLink,
         onPickSharePackage: widget.onPickSharePackage,
         onRedeemPackage: widget.onRedeemPackage,
+        onFetchCloudShare: widget.onFetchCloudShare,
       ),
       _SettingsTab(
         initial: _settings,
@@ -512,6 +563,10 @@ class _BitLockShellState extends State<BitLockShell> {
         onRevokeShare: widget.onRevokeShare,
         onCopyShareLink: widget.onCopyShareLink,
         backendConfigured: widget.backendConfigured,
+        cloudConfigured: widget.cloudConfigured,
+        onCloudBackUp: widget.onCloudBackUp,
+        onCloudRestore: widget.onCloudRestore,
+        onCloudListBackups: widget.onCloudListBackups,
       ),
     ];
     return Scaffold(
@@ -567,6 +622,10 @@ class _SettingsTab extends StatelessWidget {
     required this.onCopyShareLink,
     required this.backendConfigured,
     this.onClearTempFiles,
+    this.cloudConfigured = false,
+    this.onCloudBackUp,
+    this.onCloudRestore,
+    this.onCloudListBackups,
   });
 
   /// Initial settings values.
@@ -601,6 +660,18 @@ class _SettingsTab extends StatelessWidget {
   /// zero.
   final Future<int> Function()? onClearTempFiles;
 
+  /// Whether this build carries cloud configuration.
+  final bool cloudConfigured;
+
+  /// Cloud backup action, forwarded to the settings screen.
+  final Future<String> Function()? onCloudBackUp;
+
+  /// Cloud restore action, forwarded to the settings screen.
+  final Future<String> Function()? onCloudRestore;
+
+  /// Cloud backup listing, forwarded to the settings screen.
+  final Future<List<CloudObjectInfo>> Function()? onCloudListBackups;
+
   @override
   Widget build(BuildContext context) {
     return Stack(
@@ -610,6 +681,10 @@ class _SettingsTab extends StatelessWidget {
           onChanged: onChanged,
           storageUsedLabel: storageUsedLabel,
           onClearTempFiles: onClearTempFiles ?? () async => 0,
+          cloudConfigured: cloudConfigured,
+          onCloudBackUp: onCloudBackUp,
+          onCloudRestore: onCloudRestore,
+          onCloudListBackups: onCloudListBackups,
           onOpenAuditLog: () {
             Navigator.of(context).push(
               MaterialPageRoute<void>(

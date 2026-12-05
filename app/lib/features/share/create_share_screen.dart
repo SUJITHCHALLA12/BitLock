@@ -35,6 +35,7 @@ class CreateShareScreen extends StatefulWidget {
   const CreateShareScreen({
     required this.fileName,
     required this.onCreate,
+    this.onUploadForRecipient,
     super.key,
   });
 
@@ -44,6 +45,13 @@ class CreateShareScreen extends StatefulWidget {
   /// Creates the share package and grant record and returns its
   /// share link, or null when creation failed.
   final Future<String?> Function(ShareDraft draft) onCreate;
+
+  /// Uploads the just-created package to the cloud relay and
+  /// returns the share code the recipient fetches with, or null
+  /// when the upload failed or the cloud is unavailable. When
+  /// null, no upload action is offered — the local hand-off flow
+  /// is unchanged.
+  final Future<String?> Function()? onUploadForRecipient;
 
   @override
   State<CreateShareScreen> createState() => _CreateShareScreenState();
@@ -60,6 +68,9 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
   bool _busy = false;
   String? _createdLink;
   String? _errorText;
+  bool _uploading = false;
+  String? _cloudCode;
+  String? _cloudError;
 
   @override
   void dispose() {
@@ -128,6 +139,44 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
     }
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Share link copied')),
+    );
+  }
+
+  Future<void> _uploadForRecipient() async {
+    final upload = widget.onUploadForRecipient;
+    if (upload == null || _uploading || _cloudCode != null) {
+      return;
+    }
+    setState(() {
+      _uploading = true;
+      _cloudError = null;
+    });
+    final String? code = await upload();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _uploading = false;
+      if (code == null) {
+        _cloudError = 'Upload failed. Check your connection, and '
+            'that cloud backup is enabled in Settings.';
+      } else {
+        _cloudCode = code;
+      }
+    });
+  }
+
+  Future<void> _copyCloudCode() async {
+    final String? code = _cloudCode;
+    if (code == null) {
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: code));
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Share code copied')),
     );
   }
 
@@ -372,6 +421,62 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                       icon: const Icon(Icons.copy_outlined),
                       label: const Text('Copy link'),
                     ),
+                    if (widget.onUploadForRecipient != null) ...<Widget>[
+                      const SizedBox(height: 16),
+                      const Divider(),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Or upload the encrypted package for the '
+                        'recipient: they fetch it with a share code '
+                        'instead of receiving the package file. The '
+                        'cloud only ever holds the encrypted package.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      const SizedBox(height: 12),
+                      if (_cloudCode != null) ...<Widget>[
+                        Text(
+                          _cloudCode!,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Give the recipient this share code. With '
+                          'no passcode set, the code both fetches and '
+                          'opens the package — treat it like the '
+                          'link. With a passcode, the code only '
+                          'fetches; the passcode still opens it.',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: _copyCloudCode,
+                          icon: const Icon(Icons.copy_outlined),
+                          label: const Text('Copy share code'),
+                        ),
+                      ] else ...<Widget>[
+                        OutlinedButton.icon(
+                          onPressed: _uploading ? null : _uploadForRecipient,
+                          icon: const Icon(Icons.cloud_upload_outlined),
+                          label: Text(
+                            _uploading
+                                ? 'Uploading…'
+                                : 'Upload for recipient',
+                          ),
+                        ),
+                        if (_cloudError != null) ...<Widget>[
+                          const SizedBox(height: 8),
+                          Text(
+                            _cloudError!,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ],
                   ],
                 ),
               ),

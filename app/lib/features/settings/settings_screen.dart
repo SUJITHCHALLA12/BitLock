@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../data/remote/cloud_service.dart';
 import '../../widgets/bitlock_widgets.dart';
 
 /// Persisted security and preference values edited by [SettingsScreen].
@@ -13,6 +14,7 @@ class BitLockSettingsData {
     this.biometricUnlock = false,
     this.notificationsEnabled = true,
     this.darkTheme = true,
+    this.cloudEnabled = false,
   });
 
   /// Minutes of inactivity before the vault locks itself.
@@ -30,12 +32,19 @@ class BitLockSettingsData {
   /// Whether the dark theme is used.
   final bool darkTheme;
 
+  /// Whether the zero-knowledge cloud features (vault backup and
+  /// the share relay) are enabled. Off by default: nothing leaves
+  /// the device until the user turns this on, and even then only
+  /// ciphertext does (DECISIONS #16).
+  final bool cloudEnabled;
+
   /// Returns a copy with the given fields replaced.
   BitLockSettingsData copyWith({
     int? autoLockMinutes,
     bool? biometricUnlock,
     bool? notificationsEnabled,
     bool? darkTheme,
+    bool? cloudEnabled,
   }) {
     return BitLockSettingsData(
       autoLockMinutes: autoLockMinutes ?? this.autoLockMinutes,
@@ -43,6 +52,7 @@ class BitLockSettingsData {
       notificationsEnabled:
           notificationsEnabled ?? this.notificationsEnabled,
       darkTheme: darkTheme ?? this.darkTheme,
+      cloudEnabled: cloudEnabled ?? this.cloudEnabled,
     );
   }
 }
@@ -63,7 +73,11 @@ class SettingsScreen extends StatefulWidget {
     required this.onClearTempFiles,
     required this.onOpenAuditLog,
     required this.onOpenShareManagement,
-    this.appVersion = '0.1.0',
+    this.appVersion = '0.2.0',
+    this.cloudConfigured = false,
+    this.onCloudBackUp,
+    this.onCloudRestore,
+    this.onCloudListBackups,
     super.key,
   });
 
@@ -89,6 +103,25 @@ class SettingsScreen extends StatefulWidget {
   /// App version shown in the About section.
   final String appVersion;
 
+  /// Whether this build carries cloud configuration (the
+  /// SUPABASE_URL / SUPABASE_ANON_KEY dart-defines). When false,
+  /// the Cloud backup section says exactly that and offers no
+  /// cloud actions.
+  final bool cloudConfigured;
+
+  /// Uploads the vault's encrypted containers as-is and returns a
+  /// user-facing result message. Null when cloud actions are not
+  /// wired (UI preview).
+  final Future<String> Function()? onCloudBackUp;
+
+  /// Downloads the cloud backup and makes it this device's vault,
+  /// returning a user-facing result message.
+  final Future<String> Function()? onCloudRestore;
+
+  /// Lists this account's backed-up containers (opaque id, size,
+  /// date only — the same fields the server holds).
+  final Future<List<CloudObjectInfo>> Function()? onCloudListBackups;
+
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
@@ -96,6 +129,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late BitLockSettingsData _data;
   bool _clearing = false;
+  String? _cloudBusy;
 
   static const List<int> _autoLockOptions = <int>[0, 1, 5, 15, 30];
 
@@ -139,6 +173,211 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Cleared $cleared temporary files')),
     );
+  }
+
+  Future<void> _runCloudBackup() async {
+    final action = widget.onCloudBackUp;
+    if (action == null || _cloudBusy != null) {
+      return;
+    }
+    setState(() {
+      _cloudBusy = 'backup';
+    });
+    final String message = await action();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _cloudBusy = null;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _runCloudRestore() async {
+    final action = widget.onCloudRestore;
+    if (action == null || _cloudBusy != null) {
+      return;
+    }
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('Restore cloud backup?'),
+          content: const Text(
+            'The vault on this device will be replaced by the '
+            'cloud backup. The current vault is kept on this '
+            'device in a "vault-replaced" folder — nothing is '
+            'deleted. You will need the backup vault\u2019s '
+            'password to unlock it.',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Restore'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    setState(() {
+      _cloudBusy = 'restore';
+    });
+    final String message = await action();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _cloudBusy = null;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _showCloudBackups() async {
+    final action = widget.onCloudListBackups;
+    if (action == null || _cloudBusy != null) {
+      return;
+    }
+    setState(() {
+      _cloudBusy = 'list';
+    });
+    List<CloudObjectInfo>? backups;
+    String? failure;
+    try {
+      backups = await action();
+    } on Object catch (e) {
+      failure = e.toString();
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _cloudBusy = null;
+    });
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('Cloud backups'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                if (failure != null)
+                  Text(failure)
+                else if (backups == null || backups.isEmpty)
+                  const Text('No cloud backup found for this install.')
+                else
+                  for (final CloudObjectInfo backup in backups)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        '${backup.label ?? backup.id}\n'
+                        '${backup.sizeBytes} bytes · '
+                        '${backup.createdAt.toLocal()}',
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _cloudBusyTrailing(String action) {
+    return _cloudBusy == action
+        ? const SizedBox(
+            height: 20,
+            width: 20,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.chevron_right);
+  }
+
+  List<Widget> _cloudSection() {
+    if (!widget.cloudConfigured) {
+      return <Widget>[
+        const ListTile(
+          leading: Icon(Icons.cloud_off_outlined),
+          title: Text('Cloud backup'),
+          subtitle: Text('Cloud is not configured in this build.'),
+        ),
+      ];
+    }
+    return <Widget>[
+      SwitchListTile(
+        secondary: const Icon(Icons.cloud_outlined),
+        title: const Text('Cloud backup & share relay'),
+        subtitle: const Text(
+          'Zero-knowledge: only encrypted containers ever leave '
+          'this device — never your password, keys, file names, or '
+          'contents. Backups are tied to this install.',
+        ),
+        value: _data.cloudEnabled,
+        onChanged: (bool value) {
+          _update(_data.copyWith(cloudEnabled: value));
+        },
+      ),
+      if (_data.cloudEnabled) ...<Widget>[
+        ListTile(
+          leading: const Icon(Icons.cloud_upload_outlined),
+          title: const Text('Back up now'),
+          subtitle: const Text(
+            'Uploads the vault\u2019s encrypted containers as-is.',
+          ),
+          trailing: _cloudBusy == 'backup'
+              ? const SizedBox(
+                  height: 20,
+                  width: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : null,
+          onTap: _cloudBusy == null && widget.onCloudBackUp != null
+              ? _runCloudBackup
+              : null,
+        ),
+        ListTile(
+          leading: const Icon(Icons.cloud_done_outlined),
+          title: const Text('View backups'),
+          subtitle: const Text('Opaque id, size, and date only.'),
+          trailing: _cloudBusyTrailing('list'),
+          onTap: _cloudBusy == null && widget.onCloudListBackups != null
+              ? _showCloudBackups
+              : null,
+        ),
+        ListTile(
+          leading: const Icon(Icons.cloud_download_outlined),
+          title: const Text('Restore from backup'),
+          subtitle: const Text(
+            'Replaces this device\u2019s vault with the backup. '
+            'The current vault is kept on-device.',
+          ),
+          trailing: _cloudBusyTrailing('restore'),
+          onTap: _cloudBusy == null && widget.onCloudRestore != null
+              ? _runCloudRestore
+              : null,
+        ),
+      ],
+    ];
   }
 
   Future<void> _showPrivacy() async {
@@ -261,6 +500,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 : null,
             onTap: _clearing ? null : _clearTempFiles,
           ),
+          const Divider(),
+          const SectionHeader(title: 'Cloud backup'),
+          ..._cloudSection(),
           const Divider(),
           const SectionHeader(title: 'Sharing & activity'),
           ListTile(

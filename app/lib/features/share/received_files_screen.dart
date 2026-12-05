@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../data/remote/cloud_service.dart';
 import '../../theme/bitlock_theme.dart';
 import '../../widgets/bitlock_widgets.dart';
 import 'share_models.dart';
@@ -60,6 +61,7 @@ class ReceivedFilesScreen extends StatefulWidget {
     this.initialLink,
     this.onPickSharePackage,
     this.onRedeemPackage,
+    this.onFetchCloudShare,
     super.key,
   });
 
@@ -88,6 +90,13 @@ class ReceivedFilesScreen extends StatefulWidget {
     String packagePath,
   )? onRedeemPackage;
 
+  /// Fetches a share package from the cloud relay by share code,
+  /// returning the downloaded package and its relay credential, or
+  /// null when the fetch failed or the cloud is unavailable. When
+  /// null, no fetch action is shown and the local package flow is
+  /// unchanged.
+  final Future<CloudShareFetch?> Function(String code)? onFetchCloudShare;
+
   @override
   State<ReceivedFilesScreen> createState() => _ReceivedFilesScreenState();
 }
@@ -95,9 +104,13 @@ class ReceivedFilesScreen extends StatefulWidget {
 class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
   final TextEditingController _linkController = TextEditingController();
   final TextEditingController _passcodeController = TextEditingController();
+  final TextEditingController _codeController = TextEditingController();
   bool _busy = false;
+  bool _fetching = false;
   bool _showPasscode = false;
   String? _formatError;
+  String? _fetchError;
+  String? _fetchNote;
   RedeemResult? _result;
   String? _appliedInitialLink;
   String? _packagePath;
@@ -129,6 +142,7 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
   void dispose() {
     _linkController.dispose();
     _passcodeController.dispose();
+    _codeController.dispose();
     super.dispose();
   }
 
@@ -168,6 +182,50 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
     setState(() {
       _packagePath = path;
       _formatError = null;
+    });
+  }
+
+  /// Fetches the package for the pasted share code. On success the
+  /// downloaded package becomes the selected package and the link
+  /// field is prefilled with the code's credential, so the normal
+  /// Redeem flow finishes the job — for a passcode share the user
+  /// still types the passcode, which overrides the prefilled
+  /// credential at redemption.
+  Future<void> _fetchCloudShare() async {
+    final fetch = widget.onFetchCloudShare;
+    if (fetch == null || _fetching || _busy) {
+      return;
+    }
+    final String code = _codeController.text.trim();
+    if (code.isEmpty) {
+      setState(() {
+        _fetchError = 'Paste the share code the sender gave you.';
+        _fetchNote = null;
+      });
+      return;
+    }
+    setState(() {
+      _fetching = true;
+      _fetchError = null;
+      _fetchNote = null;
+    });
+    final CloudShareFetch? fetched = await fetch(code);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _fetching = false;
+      if (fetched == null) {
+        _fetchError = 'That share code did not fetch a package. It '
+            'may have expired or been revoked — or cloud is turned '
+            'off in Settings.';
+      } else {
+        _packagePath = fetched.file.path;
+        _linkController.text = 'bitlock://share/${fetched.credential}';
+        _formatError = null;
+        _fetchNote = 'Package downloaded. Tap Redeem link to open '
+            'it — and type the passcode if the sender set one.';
+      }
     });
   }
 
@@ -243,6 +301,40 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
                   _packagePath!.split('/').last,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+          ],
+          if (widget.onFetchCloudShare != null) ...<Widget>[
+            const SizedBox(height: 20),
+            const SectionHeader(title: 'Or fetch with a share code'),
+            const SizedBox(height: 8),
+            const Text(
+              'If the sender uploaded the package instead of sending '
+              'the file, paste the share code they gave you. Only '
+              'the encrypted package is downloaded.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _codeController,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: 'Share code',
+                errorText: _fetchError,
+              ),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _fetching ? null : _fetchCloudShare,
+              icon: const Icon(Icons.cloud_download_outlined),
+              label: Text(_fetching ? 'Fetching…' : 'Fetch package'),
+            ),
+            if (_fetchNote != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _fetchNote!,
                   style: const TextStyle(fontSize: 12),
                 ),
               ),

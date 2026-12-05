@@ -44,7 +44,7 @@ void main() {
     expect(loaded.notificationsEnabled, isFalse);
     expect(loaded.darkTheme, isFalse);
 
-    // The persisted file holds only the four preference fields —
+    // The persisted file holds only the preference fields —
     // no secrets ever belong in settings storage.
     final decoded =
         jsonDecode(await file.readAsString()) as Map<String, dynamic>;
@@ -55,6 +55,7 @@ void main() {
         'biometricUnlock',
         'notificationsEnabled',
         'darkTheme',
+        'cloudEnabled',
       ]),
     );
   });

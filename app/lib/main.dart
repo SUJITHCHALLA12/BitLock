@@ -14,6 +14,8 @@ import 'app/deep_link_service.dart';
 import 'data/local/settings_store.dart';
 import 'data/local/share_store.dart';
 import 'data/local/vault_store.dart';
+import 'data/remote/cloud_service.dart';
+import 'data/remote/cloud_transport.dart';
 import 'features/audit/audit_log_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/share/create_share_screen.dart';
@@ -37,10 +39,14 @@ import 'theme/bitlock_theme.dart';
 /// routes to its details screen, whose View / Export / Rename /
 /// Delete actions call the store; settings persist through a
 /// [SettingsStore]; share deep links route to the Received tab.
-/// Sharing is local (DECISIONS #15): a [ShareStore] over the same
-/// root creates encrypted share packages, records the real grants,
-/// and redeems received packages into the vault — no backend is
-/// involved, and no sample shares are shown.
+/// Sharing is local-first (DECISIONS #15): a [ShareStore] over
+/// the same root creates encrypted share packages, records the
+/// real grants, and redeems received packages into the vault.
+/// Since Phase 4 an optional zero-knowledge cloud layer
+/// (DECISIONS #16) can also back up the vault's ciphertext and
+/// relay share packages through Supabase, configured only by
+/// dart-defines; it never sees a password, a key, or a plaintext
+/// byte, and no sample shares are shown.
 ///
 /// When storage is unavailable (for example in widget tests without
 /// platform channels), the store stays unset and [BitLockRoot] falls
@@ -62,6 +68,9 @@ class _BitLockAppState extends State<BitLockApp> {
   VaultStore? _store;
   SettingsStore? _settingsStore;
   ShareStore? _shareStore;
+  CloudService? _cloudService;
+  ShareCreation? _pendingUploadCreation;
+  ShareDraft? _pendingUploadDraft;
   BitLockSettingsData _settings = const BitLockSettingsData();
   final DeepLinkService _deepLinks = const DeepLinkService();
   String? _pendingShareLink;
@@ -102,6 +111,7 @@ class _BitLockAppState extends State<BitLockApp> {
       final store = VaultStore(root);
       final settingsStore = SettingsStore(File('${root.path}/settings.json'));
       final shareStore = ShareStore(root);
+      final cloudService = CloudService.fromEnvironment(root);
       final settings = await settingsStore.load();
       // Sweep decrypted viewing temp files left behind by a crashed
       // or killed session before anything can open a new one.
@@ -114,6 +124,7 @@ class _BitLockAppState extends State<BitLockApp> {
         _store = store;
         _settingsStore = settingsStore;
         _shareStore = shareStore;
+        _cloudService = cloudService;
         _settings = settings;
         _hasVault = has;
       });
@@ -127,6 +138,114 @@ class _BitLockAppState extends State<BitLockApp> {
     final settingsStore = _settingsStore;
     if (settingsStore != null) {
       unawaited(settingsStore.save(data));
+    }
+  }
+
+  /// Whether cloud actions may run right now: the build carries
+  /// configuration and the user has enabled cloud in Settings.
+  /// Checked at call time, so turning the switch off stops cloud
+  /// traffic immediately.
+  bool get _cloudReady {
+    final cloud = _cloudService;
+    return cloud != null && cloud.isConfigured && _settings.cloudEnabled;
+  }
+
+  Future<String> _cloudBackUp() async {
+    final cloud = _cloudService;
+    if (cloud == null || !cloud.isConfigured) {
+      return 'Cloud is not configured in this build.';
+    }
+    if (!_settings.cloudEnabled) {
+      return 'Cloud backup is turned off in Settings.';
+    }
+    try {
+      final result = await cloud.backupVault();
+      return 'Backed up ${result.files} encrypted containers '
+          '(${result.totalBytes} bytes). Only ciphertext left this '
+          'device.';
+    } on CloudException catch (e) {
+      return e.message;
+    } on Object {
+      return 'Backup failed. Check your connection and try again.';
+    }
+  }
+
+  Future<List<CloudObjectInfo>> _cloudListBackups() async {
+    final cloud = _cloudService;
+    if (!_cloudReady || cloud == null) {
+      return const <CloudObjectInfo>[];
+    }
+    return cloud.listBackups();
+  }
+
+  Future<String> _cloudRestore() async {
+    final cloud = _cloudService;
+    if (cloud == null || !cloud.isConfigured) {
+      return 'Cloud is not configured in this build.';
+    }
+    if (!_settings.cloudEnabled) {
+      return 'Cloud backup is turned off in Settings.';
+    }
+    try {
+      await cloud.restoreBackup();
+    } on CloudException catch (e) {
+      return e.message;
+    } on Object {
+      return 'Restore failed. Your current vault is untouched.';
+    }
+    // The restored vault has its own password; drop the current
+    // session so the normal unlock flow takes over.
+    _onLockVault();
+    return 'Backup restored. Unlock with the backup vault\u2019s '
+        'password.';
+  }
+
+  /// Uploads the most recently created share package to the cloud
+  /// relay (CreateShareScreen's "Upload for recipient"). For a
+  /// token share the share token doubles as the fetch credential,
+  /// so the returned code both fetches and opens the package; for
+  /// a passcode share the service generates a separate download
+  /// token and the passcode still gates opening.
+  Future<String?> _uploadShareForRecipient() async {
+    final cloud = _cloudService;
+    final creation = _pendingUploadCreation;
+    final draft = _pendingUploadDraft;
+    if (cloud == null || creation == null || draft == null) {
+      return null;
+    }
+    if (!_cloudReady) {
+      return null;
+    }
+    try {
+      String? relayCredential;
+      if (!draft.hasPasscode) {
+        final Uri? uri = Uri.tryParse(creation.link);
+        if (uri != null && uri.pathSegments.length == 1) {
+          relayCredential = uri.pathSegments.single;
+        }
+      }
+      final upload = await cloud.uploadSharePackage(
+        packageFile: creation.packageFile,
+        relayCredential: relayCredential,
+        expiresAt: draft.expiresAt,
+      );
+      await cloud.noteShareUpload(creation.grant.id, upload.objectId);
+      return upload.code;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Fetches a share package by cloud share code (Received tab).
+  Future<CloudShareFetch?> _fetchCloudShare(String code) async {
+    final cloud = _cloudService;
+    if (!_cloudReady || cloud == null) {
+      return null;
+    }
+    try {
+      return await cloud.fetchSharePackage(code);
+    } on Object {
+      return null;
     }
   }
 
@@ -326,6 +445,10 @@ class _BitLockAppState extends State<BitLockApp> {
         builder: (BuildContext shareContext) => CreateShareScreen(
           fileName: entry.name,
           onCreate: (ShareDraft draft) => _createShare(entry, draft),
+          onUploadForRecipient:
+              (_cloudService?.isConfigured ?? false)
+                  ? _uploadShareForRecipient
+                  : null,
         ),
       ),
     );
@@ -348,6 +471,10 @@ class _BitLockAppState extends State<BitLockApp> {
     } on Object {
       return null;
     }
+    // Retain for the create screen's "Upload for recipient" action,
+    // which runs after this returns the link.
+    _pendingUploadCreation = creation;
+    _pendingUploadDraft = draft;
     // Hand-off: copy the package into a folder the owner picks, so
     // they can send it with any app. Skipping the pick leaves the
     // package in the app's shares directory and the grant recorded;
@@ -377,6 +504,16 @@ class _BitLockAppState extends State<BitLockApp> {
       return false;
     }
     final bool ok = await shareStore.revoke(grant.id);
+    if (ok) {
+      // Best-effort: also revoke the cloud-relay copy when this
+      // device uploaded one. The local revocation stands either
+      // way, and a package already fetched is governed by
+      // DECISIONS #15.
+      final cloud = _cloudService;
+      if (cloud != null) {
+        await cloud.revokeShareForGrant(grant.id);
+      }
+    }
     await _refresh();
     return ok;
   }
@@ -659,8 +796,21 @@ class _BitLockAppState extends State<BitLockApp> {
         onRedeemPackage: store == null ? null : _redeemPackage,
         initialSettings: _settings,
         onSettingsChanged: store == null ? null : _onSettingsChanged,
-        onClearTempFiles:
-            store == null ? null : () => store.clearViewTempFiles(),
+        onClearTempFiles: store == null
+            ? null
+            : () async {
+                var cleared = await store.clearViewTempFiles();
+                final cloud = _cloudService;
+                if (cloud != null) {
+                  cleared += await cloud.clearDownloads();
+                }
+                return cleared;
+              },
+        cloudConfigured: _cloudService?.isConfigured ?? false,
+        onCloudBackUp: store == null ? null : _cloudBackUp,
+        onCloudRestore: store == null ? null : _cloudRestore,
+        onCloudListBackups: store == null ? null : _cloudListBackups,
+        onFetchCloudShare: store == null ? null : _fetchCloudShare,
         shareLink: _pendingShareLink,
         onShareLinkConsumed: () {
           if (mounted) {
