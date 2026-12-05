@@ -131,4 +131,162 @@ void main() {
     store.lock();
     await expectLater(store.listEntries(), throwsStateError);
   });
+
+  test('rename changes the listed name and keeps the content readable',
+      () async {
+    await store.createVault('pw');
+    final source = await sourceFile('old.txt', 'rename me'.codeUnits);
+    final entry = await store.importFile(
+      sourcePath: source.path,
+      filename: 'old.txt',
+    );
+
+    final renamed = await store.renameEntry(entry, 'new.txt');
+    expect(renamed.id, entry.id);
+    expect(renamed.name, 'new.txt');
+
+    final entries = await store.listEntries();
+    expect(entries, hasLength(1));
+    expect(entries.single.name, 'new.txt');
+    expect(
+      String.fromCharCodes(await store.readFileBytes(entries.single)),
+      'rename me',
+    );
+
+    final events = await store.auditEntries();
+    expect(events.map((e) => e.event), contains('File renamed'));
+
+    // No temp or backup files are left behind by the swap.
+    final leftovers = await Directory('${temp.path}/app/vault/files')
+        .list()
+        .toList();
+    expect(leftovers, hasLength(1));
+    expect(leftovers.single.path, endsWith('.bitlock'));
+  });
+
+  test('rename refuses empty names and locked vaults', () async {
+    await store.createVault('pw');
+    final source = await sourceFile('a.txt', 'x'.codeUnits);
+    final entry = await store.importFile(
+      sourcePath: source.path,
+      filename: 'a.txt',
+    );
+    await expectLater(
+      store.renameEntry(entry, '   '),
+      throwsArgumentError,
+    );
+    store.lock();
+    await expectLater(
+      store.renameEntry(entry, 'b.txt'),
+      throwsStateError,
+    );
+  });
+
+  test('last accessed time persists across store instances', () async {
+    await store.createVault('pw');
+    final source = await sourceFile('seen.txt', 'seen'.codeUnits);
+    final entry = await store.importFile(
+      sourcePath: source.path,
+      filename: 'seen.txt',
+    );
+    await store.readFileBytes(entry);
+    final before = (await store.listEntries()).single.lastAccessedAt;
+    expect(before, isNotNull);
+    store.lock();
+
+    // A fresh store over the same root (an app restart) still
+    // reports the access time, sourced from the audit log.
+    final reopened = VaultStore(
+      Directory('${temp.path}/app'),
+      kdf: fastKdf,
+    );
+    expect(await reopened.unlock('pw'), isTrue);
+    final after = (await reopened.listEntries()).single.lastAccessedAt;
+    expect(after, isNotNull);
+    expect(after!.difference(before!).inSeconds, 0);
+  });
+
+  test('openForViewing returns bytes for small entries', () async {
+    await store.createVault('pw');
+    final source = await sourceFile('small.txt', 'tiny'.codeUnits);
+    final entry = await store.importFile(
+      sourcePath: source.path,
+      filename: 'small.txt',
+    );
+    final content = await store.openForViewing(entry);
+    expect(content, isA<VaultViewBytes>());
+    expect(
+      String.fromCharCodes((content as VaultViewBytes).bytes),
+      'tiny',
+    );
+  });
+
+  test('openForViewing streams large entries to a temp file', () async {
+    final bigStore = VaultStore(
+      Directory('${temp.path}/big'),
+      kdf: fastKdf,
+      viewBytesLimit: 1024,
+    );
+    await bigStore.createVault('pw');
+    final payload = List<int>.generate(5000, (i) => (i * 7) % 256);
+    final source = await sourceFile('big.bin', payload);
+    final entry = await bigStore.importFile(
+      sourcePath: source.path,
+      filename: 'big.bin',
+    );
+
+    // The in-memory path refuses the same entry.
+    await expectLater(
+      bigStore.readFileBytes(entry),
+      throwsA(isA<VaultFileTooLargeException>()),
+    );
+
+    final content = await bigStore.openForViewing(entry);
+    expect(content, isA<VaultViewFile>());
+    final file = (content as VaultViewFile).file;
+    expect(await file.readAsBytes(), equals(payload));
+    // The temp file lives in the vault's view-tmp directory under a
+    // random name: no file name leaks into its path.
+    expect(file.path, contains('view-tmp'));
+    expect(file.path, isNot(contains('big.bin')));
+
+    await bigStore.deleteViewFile(file);
+    expect(await file.exists(), isFalse);
+
+    // A leftover temp file is counted and removed by the sweep.
+    final again = await bigStore.openForViewing(entry);
+    expect(again, isA<VaultViewFile>());
+    expect(await bigStore.clearViewTempFiles(), 1);
+    expect(await (again as VaultViewFile).file.exists(), isFalse);
+  });
+
+  test('openForViewing of a tampered large entry leaves no temp file',
+      () async {
+    final bigStore = VaultStore(
+      Directory('${temp.path}/big2'),
+      kdf: fastKdf,
+      viewBytesLimit: 1024,
+    );
+    await bigStore.createVault('pw');
+    final source = await sourceFile('big2.bin', List<int>.filled(5000, 3));
+    final entry = await bigStore.importFile(
+      sourcePath: source.path,
+      filename: 'big2.bin',
+    );
+    final container = File(
+      '${temp.path}/big2/vault/files/${entry.id}.bitlock',
+    );
+    final bytes = await container.readAsBytes();
+    bytes[bytes.length - 3] ^= 0xff;
+    await container.writeAsBytes(bytes, flush: true);
+
+    await expectLater(
+      bigStore.openForViewing(entry),
+      throwsA(isA<BitlockIntegrityException>()),
+    );
+    final viewTmp = Directory('${temp.path}/big2/vault/view-tmp');
+    final leftovers =
+        await viewTmp.exists() ? await viewTmp.list().toList() : <FileSystemEntity>[];
+    expect(leftovers, isEmpty);
+  });
 }
