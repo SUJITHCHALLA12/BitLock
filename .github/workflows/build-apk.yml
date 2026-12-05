@@ -44,7 +44,25 @@ jobs:
             "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
 
       - run: flutter pub get
-      - run: flutter build apk --release
+
+      # Cloud layer (Phase 4): the Supabase project URL and anon key
+      # reach the app only as dart-defines built from repository
+      # secrets; they are never committed. Until the secrets exist
+      # the build is exactly the old one and the app reports cloud
+      # as not configured. See docs/supabase/SETUP.md.
+      - name: Build release APK
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
+            flutter build apk --release \
+              --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+              --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+          else
+            echo "SUPABASE_URL / SUPABASE_ANON_KEY secrets not set; building without cloud defines."
+            flutter build apk --release
+          fi
 
       - name: Rename APK
         run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/bitlock.apk
