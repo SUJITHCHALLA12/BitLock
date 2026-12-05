@@ -109,7 +109,21 @@ void main() {
     expect(captured, isNotNull);
     expect(captured!.accessLimit, 1);
     expect(captured!.permission, SharePermission.viewOnly);
-    expect(find.text('bitlock://share/test-token'), findsOneWidget);
+    // The result card now shows the share *message* (https landing
+    // link + plain code + instructions), not the raw bitlock://
+    // string — the raw string is exactly what the owner reported
+    // arriving as dead text in messaging apps (2026-12-05).
+    final SelectableText message = tester.widget<SelectableText>(
+      find.byType(SelectableText).first,
+    );
+    expect(
+      message.data,
+      contains(
+        'https://sujithchalla12.github.io/BitLock/share/#test-token',
+      ),
+    );
+    expect(message.data, contains('Code: test-token'));
+    expect(find.text('Copy share message'), findsOneWidget);
     expect(find.text('Copy link'), findsOneWidget);
   });
 
