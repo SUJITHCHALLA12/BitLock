@@ -1,13 +1,14 @@
 import 'package:flutter/services.dart';
 
-/// Receives BitLock share deep links (`bitlock://share/<token>`)
-/// from the platform side.
+import 'share_link.dart';
+
+/// Receives BitLock share deep links from the platform side:
+/// `bitlock://share/<token>` and the https share landing URL.
 ///
-/// The Android intent filter for the scheme already exists in the
+/// The Android intent filters for both shapes already exist in the
 /// manifest; this service is the Dart half of the `bitlock/deep_links`
 /// method channel hosted by `MainActivity`. It validates the link
-/// shape before anything is routed: exactly the `bitlock` scheme,
-/// the `share` host, and a single non-empty token segment. A valid
+/// shape (via [ShareLinks]) before anything is routed. A valid
 /// shape proves nothing about authorization — redemption still goes
 /// through the Received screen, where the credential must
 /// authenticate the share package, and opening a link never grants
@@ -45,16 +46,9 @@ class DeepLinkService {
     });
   }
 
-  /// Whether [link] has the `bitlock://share/<token>` shape with a
-  /// single non-empty token segment.
-  static bool isShareLink(String link) {
-    final Uri? uri = Uri.tryParse(link.trim());
-    if (uri == null) {
-      return false;
-    }
-    return uri.scheme == 'bitlock' &&
-        uri.host == 'share' &&
-        uri.pathSegments.length == 1 &&
-        uri.pathSegments.single.isNotEmpty;
-  }
+  /// Whether [link] is a full share link — the `bitlock://share/`
+  /// deep link or the https landing URL carrying a value. The
+  /// shape rules live in [ShareLinks] so every surface (deep
+  /// links, the Received screen, redemption) agrees.
+  static bool isShareLink(String link) => ShareLinks.isShareLink(link);
 }

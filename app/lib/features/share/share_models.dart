@@ -170,6 +170,32 @@ class ShareGrant {
   }
 }
 
+/// The outcome of an "Upload for recipient" attempt, as reported
+/// to the create-share screen.
+///
+/// Exactly one of [code] / [error] is set. Before this type existed
+/// the callback returned a bare nullable code and *every* failure —
+/// cloud off in Settings, no connection, a server refusal — looked
+/// identical, so the owner could not tell whether the upload had
+/// worked or why not (owner report, 2026-12-05). Failures now carry
+/// the specific reason and the screen shows it verbatim.
+class ShareUploadResult {
+  /// Creates a successful upload result carrying the share code.
+  const ShareUploadResult.success(this.code) : error = null;
+
+  /// Creates a failed upload result carrying the reason.
+  const ShareUploadResult.failure(this.error) : code = null;
+
+  /// The share code the recipient fetches with, on success.
+  final String? code;
+
+  /// Why the upload failed, in plain language, on failure.
+  final String? error;
+
+  /// Whether the upload produced a share code.
+  bool get ok => code != null;
+}
+
 /// Sample grants so the sharing screens can be previewed and
 /// widget-tested without real share records.
 ///
