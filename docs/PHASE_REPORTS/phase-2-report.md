@@ -138,13 +138,21 @@ scope (no cloud, no shares backend).
 | App store tests | `app/test/vault_store_test.dart` (5 tests: create/unlock fail-closed, import→list→read through the real core, tamper skip/fail, audit chain + tamper detection, locked-state refusals) — run by CI with the rest of the app suite. |
 | On-device acceptance (create → add → view → FLAG_SECURE → audit) | **Not run** — needs the user's physical Android device. Recorded as remaining, per the Phase 2 plan's acceptance list. |
 
-CI note: scheduled CI runs #30–#32 (2026-11-15/22/29) failed in the
+CI note (updated by read-back after the pushes, 2026-12-05):
+scheduled CI runs #30–#32 (2026-11-15/22/29) failed in the
 `flutter-app` job only, on code unchanged since the green push run
-#23 (2026-10-27) — the failure predates this increment and is
-independent of it (core, large-file, and secrets jobs were green).
-The push of this increment produces a fresh `flutter-app` result on
-current code; its outcome is recorded in the commit history of this
-file.
+#23 (2026-10-27) — that failure predates this increment (core,
+large-file, and secrets jobs were green). On the Phase 2 commits
+(CI runs #33–#36) `bitlock-core` and `secrets-hygiene` are green and
+`flutter-app` still fails; the failing step on the 2026-11-29 run
+was the test step. Separately, Build APK runs #10 and #11 (on the
+Phase 2 app commit and the signing commit) failed after run #9
+(2026-10-27) succeeded, so no APK of the wired build is published
+yet — the `latest` release still carries the run #9 UI-preview APK.
+Both failures need their job logs, which require signed-in access;
+candidate causes for the Build APK failure are the newly added
+plugin dependencies (pdfx, file_picker) against the current
+Flutter stable / AGP versions, or the Gradle signing edit.
 
 ## Deviations and known gaps
 
