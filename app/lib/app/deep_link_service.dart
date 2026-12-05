@@ -9,8 +9,9 @@ import 'package:flutter/services.dart';
 /// shape before anything is routed: exactly the `bitlock` scheme,
 /// the `share` host, and a single non-empty token segment. A valid
 /// shape proves nothing about authorization — redemption still goes
-/// through the Received screen and the backend, and opening a link
-/// never grants access by itself.
+/// through the Received screen, where the credential must
+/// authenticate the share package, and opening a link never grants
+/// access by itself.
 class DeepLinkService {
   /// Creates the service over the platform channel.
   const DeepLinkService();

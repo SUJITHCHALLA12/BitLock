@@ -130,10 +130,7 @@ void main() {
     await tester.tap(find.text('Create share link'));
     await tester.pumpAndSettle();
     expect(
-      find.text(
-        'Share could not be created. The sharing backend may not be '
-        'configured yet.',
-      ),
+      find.text('Share could not be created.'),
       findsOneWidget,
     );
     expect(find.text('Copy link'), findsNothing);

@@ -16,19 +16,20 @@ enum _ExpiryChoice {
   /// Expires seven days after creation.
   sevenDays,
 
-  /// No expiry; only allowed with an extra confirmation, because
-  /// revocation works only while the grant stays server-controlled.
+  /// No expiry; only allowed with an extra confirmation, because a
+  /// share without expiry keeps working until it is revoked, and
+  /// revocation cannot take back packages already sent.
   noExpiry,
 }
 
 /// Owner-side share creation: pick permission, expiry, access limit,
-/// and an optional passcode, then create the grant on the backend.
+/// and an optional passcode, then create the share.
 ///
-/// [onCreate] performs the real work — prepare ciphertext, create
-/// the grant server-side, return the share link. It returns null on
-/// any failure (including "backend not configured"), and this screen
-/// then shows an error. A link is shown only when [onCreate] returns
-/// one; this screen never invents a link locally.
+/// [onCreate] performs the real work — prepare the encrypted share
+/// package, record the grant on this device, return the share link.
+/// It returns null on any failure, and this screen then shows an
+/// error. A link is shown only when [onCreate] returns one; this
+/// screen never invents a link locally.
 class CreateShareScreen extends StatefulWidget {
   /// Creates the share-creation screen.
   const CreateShareScreen({
@@ -40,8 +41,8 @@ class CreateShareScreen extends StatefulWidget {
   /// Display name of the file being shared.
   final String fileName;
 
-  /// Creates the grant on the backend and returns its share link, or
-  /// null when creation failed.
+  /// Creates the share package and grant record and returns its
+  /// share link, or null when creation failed.
   final Future<String?> Function(ShareDraft draft) onCreate;
 
   @override
@@ -109,8 +110,7 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
     setState(() {
       _busy = false;
       if (link == null) {
-        _errorText = 'Share could not be created. The sharing backend '
-            'may not be configured yet.';
+        _errorText = 'Share could not be created.';
       } else {
         _createdLink = link;
       }
@@ -148,8 +148,11 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
           ),
           const SizedBox(height: 4),
           const Text(
-            'The file is shared as ciphertext. The backend checks '
-            'expiry, revocation, and the access limit on every request.',
+            'The file is shared as an encrypted package. Opening it '
+            'needs the package file plus the passcode — or the share '
+            'link itself when no passcode is set. Send the package '
+            'file to the recipient, and the passcode or link '
+            'separately.',
           ),
           const SizedBox(height: 20),
           const SectionHeader(title: 'Permission'),
@@ -234,9 +237,9 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
               controlAffinity: ListTileControlAffinity.leading,
               contentPadding: EdgeInsets.zero,
               title: const Text(
-                'I understand this link keeps working until I revoke '
-                'it, and revocation works only while the grant is '
-                'controlled by the server',
+                'I understand this share keeps working until I '
+                'revoke it, and revocation cannot take back packages '
+                'I have already sent',
               ),
             ),
           const SizedBox(height: 8),
@@ -251,7 +254,8 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
             title: const Text('One-time access'),
             subtitle: const Text(
               'The grant stops working after one successful access, '
-              'enforced by the server.',
+              'checked when the package is opened on a device that '
+              'holds this share\u2019s record.',
             ),
           ),
           const SizedBox(height: 4),
@@ -304,8 +308,7 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
             enableSuggestions: false,
             decoration: InputDecoration(
               labelText: 'Share passcode',
-              helperText:
-                  'The passcode is not stored in plaintext and is '
+              helperText: 'The passcode is not stored in plaintext and is '
                   'never used as the file-encryption key.',
               suffixIcon: IconButton(
                 icon: Icon(
@@ -356,9 +359,11 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                     Text(link),
                     const SizedBox(height: 8),
                     const Text(
-                      'Anyone with this link and the passcode (if set) '
-                      'can request access; the server checks the grant '
-                      'every time. Treat the link like a secret.',
+                      'Anyone with the share package and this '
+                      'passcode (if set) can open the file. When no '
+                      'passcode is set, this link is itself the key — '
+                      'treat it like a secret, and send the package '
+                      'file to the recipient separately.',
                       style: TextStyle(fontSize: 12),
                     ),
                     const SizedBox(height: 12),
@@ -411,9 +416,7 @@ class _PermissionTile extends StatelessWidget {
       child: ListTile(
         onTap: onTap,
         leading: Icon(
-          selected
-              ? Icons.radio_button_checked
-              : Icons.radio_button_unchecked,
+          selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
           color: selected ? BitLockColors.primaryLight : null,
         ),
         title: Text(title),

@@ -20,6 +20,13 @@ release-signing setup (DECISIONS #12; the Gradle side is in place, the
 workflow keystore-restore step must be pasted in via the GitHub web
 editor, and the user must create the keystore and add the secrets).
 
+Phase 3 (local share packages) is implemented in the working tree,
+pending push: sharing works end to end with no backend — encrypted
+share packages under a passcode or one-time token link, local grant
+records, on-device redemption into the recipient's vault (DECISIONS
+#15; see `docs/PHASE_REPORTS/phase-3-report.md`). The Supabase
+backend remains an unbuilt reservation for a future cloud phase.
+
 ## Standing rules for any increment
 
 - Never change the version 1 container format or a known-answer vector

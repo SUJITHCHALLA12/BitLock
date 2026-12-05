@@ -62,6 +62,10 @@ class BitLockRoot extends StatefulWidget {
     this.onClearTempFiles,
     this.shareLink,
     this.onShareLinkConsumed,
+    this.onRevokeShare,
+    this.onCopyShareLink,
+    this.onPickSharePackage,
+    this.onRedeemPackage,
     super.key,
   });
 
@@ -127,6 +131,31 @@ class BitLockRoot extends StatefulWidget {
   /// tab, so the holder can clear it.
   final VoidCallback? onShareLinkConsumed;
 
+  /// Revokes a share grant. Supplied by the production wiring;
+  /// when null, the preview default reports success only when
+  /// [backendConfigured] is set, matching the old stub behaviour.
+  final Future<bool> Function(ShareGrant grant)? onRevokeShare;
+
+  /// Copies the link for a share grant. Supplied by the production
+  /// wiring; when null, copying does nothing, as in the preview.
+  final void Function(ShareGrant grant)? onCopyShareLink;
+
+  /// Lets the user pick a received share package file, returning
+  /// its path (or null when cancelled). Supplied by the production
+  /// wiring; when null, the Received tab offers link redemption
+  /// only, as in the preview.
+  final Future<String?> Function()? onPickSharePackage;
+
+  /// Redeems a share package file with a link/passcode credential.
+  /// Supplied by the production wiring together with
+  /// [onPickSharePackage]; when null, package redemption is not
+  /// offered.
+  final Future<RedeemResult> Function(
+    String link,
+    String? passcode,
+    String packagePath,
+  )? onRedeemPackage;
+
   @override
   State<BitLockRoot> createState() => _BitLockRootState();
 }
@@ -157,9 +186,8 @@ class _BitLockRootState extends State<BitLockRoot> {
     final Future<bool> Function(String)? create = widget.onCreateVault;
     // UI-preview default: accepts any non-empty password. Real wiring
     // replaces this via the constructor — see the class doc.
-    final bool ok = create != null
-        ? await create(password)
-        : password.isNotEmpty;
+    final bool ok =
+        create != null ? await create(password) : password.isNotEmpty;
     if (ok && mounted) {
       setState(() {
         _hasVault = true;
@@ -173,9 +201,8 @@ class _BitLockRootState extends State<BitLockRoot> {
     final Future<bool> Function(String)? unlock = widget.onUnlockVault;
     // UI-preview default: accepts any non-empty password. Real wiring
     // replaces this via the constructor — see the class doc.
-    final bool ok = unlock != null
-        ? await unlock(password)
-        : password.isNotEmpty;
+    final bool ok =
+        unlock != null ? await unlock(password) : password.isNotEmpty;
     if (ok && mounted) {
       setState(() {
         _stage = _RootStage.shell;
@@ -198,9 +225,7 @@ class _BitLockRootState extends State<BitLockRoot> {
         return SplashScreen(
           onDone: () {
             setState(() {
-              _stage = _hasVault
-                  ? _RootStage.unlock
-                  : _RootStage.onboarding;
+              _stage = _hasVault ? _RootStage.unlock : _RootStage.onboarding;
             });
           },
         );
@@ -241,11 +266,14 @@ class _BitLockRootState extends State<BitLockRoot> {
           onAddFile: () {
             widget.onAddFile?.call(context);
           },
-          onRevokeShare: (_) async => widget.backendConfigured,
-          onCopyShareLink: (_) {},
+          onRevokeShare:
+              widget.onRevokeShare ?? (_) async => widget.backendConfigured,
+          onCopyShareLink: widget.onCopyShareLink ?? (_) {},
           onRedeem: (_, __) async => widget.backendConfigured
               ? RedeemResult.invalid
               : RedeemResult.backendUnavailable,
+          onPickSharePackage: widget.onPickSharePackage,
+          onRedeemPackage: widget.onRedeemPackage,
         );
     }
   }
@@ -297,6 +325,8 @@ class BitLockShell extends StatefulWidget {
     this.onClearTempFiles,
     this.shareLink,
     this.onShareLinkConsumed,
+    this.onPickSharePackage,
+    this.onRedeemPackage,
     super.key,
   });
 
@@ -318,15 +348,14 @@ class BitLockShell extends StatefulWidget {
   /// Called when the user adds/imports a file.
   final VoidCallback onAddFile;
 
-  /// Revokes a grant server-side; `true` only on server confirmation.
+  /// Revokes a grant; `true` only when the revocation was recorded.
   final Future<bool> Function(ShareGrant grant) onRevokeShare;
 
   /// Copies the link for a grant.
   final void Function(ShareGrant grant) onCopyShareLink;
 
   /// Redeems a received share link against the backend.
-  final Future<RedeemResult> Function(String link, String? passcode)
-      onRedeem;
+  final Future<RedeemResult> Function(String link, String? passcode) onRedeem;
 
   /// Grants addressed to this user, for the Received tab.
   final List<ShareGrant> incomingShares;
@@ -356,6 +385,18 @@ class BitLockShell extends StatefulWidget {
   /// Called once [shareLink] has been routed, so the holder can
   /// clear it.
   final VoidCallback? onShareLinkConsumed;
+
+  /// Lets the user pick a received share package file; forwarded
+  /// to the Received tab. Null in the UI preview.
+  final Future<String?> Function()? onPickSharePackage;
+
+  /// Redeems a share package file; forwarded to the Received tab.
+  /// Null in the UI preview.
+  final Future<RedeemResult> Function(
+    String link,
+    String? passcode,
+    String packagePath,
+  )? onRedeemPackage;
 
   @override
   State<BitLockShell> createState() => _BitLockShellState();
@@ -452,6 +493,8 @@ class _BitLockShellState extends State<BitLockShell> {
         onRedeem: widget.onRedeem,
         incomingShares: widget.incomingShares,
         initialLink: widget.shareLink,
+        onPickSharePackage: widget.onPickSharePackage,
+        onRedeemPackage: widget.onRedeemPackage,
       ),
       _SettingsTab(
         initial: _settings,

@@ -1,6 +1,8 @@
-/// Lifecycle state of a share grant, as confirmed by the sharing
-/// backend. The client displays this state; it never invents it —
-/// expiry, revocation, and exhaustion are enforced server-side.
+/// Lifecycle state of a share grant, as recorded on this device.
+/// The client displays this state; it never invents it — expiry,
+/// revocation, and exhaustion are computed from the local grant
+/// record and enforced when a package is redeemed on a device
+/// holding that record (DECISIONS #15).
 enum ShareStatus {
   /// The grant can still be redeemed.
   active,
@@ -14,7 +16,7 @@ enum ShareStatus {
   /// The grant reached its access limit.
   exhausted,
 
-  /// The grant was created locally and is awaiting server confirmation.
+  /// The grant was created locally and is not yet fully recorded.
   pending,
 }
 
@@ -30,8 +32,10 @@ enum SharePermission {
 
 /// The owner's choices for a new share, passed to the create callback.
 ///
-/// The passcode is recipient key material: it is never sent to the
-/// server in plaintext and is not the file-encryption key itself.
+/// The passcode is recipient key material: only its hash is kept
+/// on this device, and it is not the file-encryption key itself —
+/// the core derives the wrapping key from it and encrypts with a
+/// fresh random file key.
 class ShareDraft {
   /// Creates a share draft.
   const ShareDraft({
@@ -59,9 +63,9 @@ class ShareDraft {
 
 /// One share grant as shown in share management and on the dashboard.
 ///
-/// Instances mirror server-confirmed state. When the backend is not
-/// configured, screens must say so instead of presenting these as
-/// live grants.
+/// Instances mirror the grant state recorded on this device. When
+/// sharing is not available, screens must say so instead of
+/// presenting these as live grants.
 class ShareGrant {
   /// Creates a share grant summary.
   const ShareGrant({
@@ -88,7 +92,7 @@ class ShareGrant {
   /// When the grant expires, or null when it has no expiry.
   final DateTime? expiresAt;
 
-  /// Current lifecycle state, as reported by the backend.
+  /// Current lifecycle state, as recorded on this device.
   final ShareStatus status;
 
   /// What the recipient may do with the file.
@@ -97,7 +101,7 @@ class ShareGrant {
   /// Maximum successful redemptions, or null for no limit.
   final int? accessLimit;
 
-  /// Successful redemptions so far, as reported by the backend.
+  /// Successful redemptions recorded on this device so far.
   final int accessCount;
 
   /// Whether redemption requires a passcode.
@@ -167,10 +171,10 @@ class ShareGrant {
 }
 
 /// Sample grants so the sharing screens can be previewed and
-/// widget-tested before the backend is connected.
+/// widget-tested without real share records.
 ///
-/// Preview only: never present these as real, server-confirmed
-/// grants in a release flow.
+/// Preview only: never present these as real grants in a release
+/// flow.
 List<ShareGrant> sampleShareGrants() => <ShareGrant>[
       ShareGrant(
         id: 'sample-share-1',

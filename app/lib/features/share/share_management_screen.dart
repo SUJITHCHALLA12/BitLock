@@ -22,13 +22,14 @@ enum _ShareFilter {
   exhausted,
 }
 
-/// Share management: the owner's grants and their server-confirmed
-/// state, with revoke and copy-link actions.
+/// Share management: the owner's grants and their recorded state
+/// on this device, with revoke and copy-link actions.
 ///
 /// Revocation is optimistic nowhere: tapping Revoke asks
-/// [onRevoke] to revoke server-side, and the row changes only when
-/// it returns `true`. On `false` the screen shows that the server
-/// did not confirm the revocation.
+/// [onRevoke] to record the revocation (and delete the package
+/// copy kept on this device), and the row changes only when it
+/// returns `true`. On `false` the screen says the revocation
+/// could not be completed.
 class ShareManagementScreen extends StatefulWidget {
   /// Creates the share management screen.
   const ShareManagementScreen({
@@ -40,11 +41,11 @@ class ShareManagementScreen extends StatefulWidget {
     super.key,
   });
 
-  /// Grants to display (server-confirmed state from the caller).
+  /// Grants to display (state recorded on this device).
   final List<ShareGrant> shares;
 
-  /// Revokes a grant server-side. Returns `true` only when the
-  /// server confirmed the revocation.
+  /// Revokes a grant. Returns `true` only when the revocation was
+  /// recorded.
   final Future<bool> Function(ShareGrant grant) onRevoke;
 
   /// Copies (or otherwise shares out) the link for a grant.
@@ -54,13 +55,12 @@ class ShareManagementScreen extends StatefulWidget {
   /// one. Used only to enable the copy action's display.
   final String Function(ShareGrant grant)? linkFor;
 
-  /// Whether the sharing backend is configured. When false, a banner
-  /// states plainly that shares cannot be created or changed yet.
+  /// Whether sharing is available. When false, a banner states
+  /// plainly that shares cannot be created or changed yet.
   final bool backendConfigured;
 
   @override
-  State<ShareManagementScreen> createState() =>
-      _ShareManagementScreenState();
+  State<ShareManagementScreen> createState() => _ShareManagementScreenState();
 }
 
 class _ShareManagementScreenState extends State<ShareManagementScreen> {
@@ -125,10 +125,11 @@ class _ShareManagementScreenState extends State<ShareManagementScreen> {
     final bool confirmed = await showConfirmDialog(
       context,
       title: 'Revoke this share?',
-      message: 'The server will stop honouring the link for '
-          '"${grant.fileName}". Anyone who already obtained a '
-          'plaintext copy keeps that copy — revocation cannot take '
-          'it back.',
+      message: 'Revoking deletes the share package kept on this '
+          'device and marks the grant for "${grant.fileName}" '
+          'revoked. A package you already sent keeps working for '
+          'anyone who has it with the passcode or link — revocation '
+          'cannot take back copies already shared.',
       confirmLabel: 'Revoke',
       destructive: true,
     );
@@ -151,7 +152,7 @@ class _ShareManagementScreenState extends State<ShareManagementScreen> {
     if (!ok) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Revocation was not confirmed by the server.'),
+          content: Text('Revocation could not be completed.'),
         ),
       );
     }
@@ -159,8 +160,7 @@ class _ShareManagementScreenState extends State<ShareManagementScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final List<ShareGrant> visible =
-        widget.shares.where(_matches).toList();
+    final List<ShareGrant> visible = widget.shares.where(_matches).toList();
     return Scaffold(
       appBar: AppBar(title: const Text('Shared files')),
       body: Column(
@@ -176,8 +176,8 @@ class _ShareManagementScreenState extends State<ShareManagementScreen> {
                   SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Sharing backend is not configured — shares '
-                      'cannot be created or changed yet.',
+                      'Sharing is not available — shares cannot be '
+                      'created or changed yet.',
                     ),
                   ),
                 ],
@@ -209,14 +209,12 @@ class _ShareManagementScreenState extends State<ShareManagementScreen> {
                     ? const EmptyStateView(
                         icon: Icons.filter_alt_outlined,
                         title: 'No shares with this status',
-                        message:
-                            'Try a different status filter above.',
+                        message: 'Try a different status filter above.',
                       )
                     : ListView.separated(
                         itemCount: visible.length,
-                        separatorBuilder:
-                            (BuildContext context, int index) =>
-                                const Divider(height: 1),
+                        separatorBuilder: (BuildContext context, int index) =>
+                            const Divider(height: 1),
                         itemBuilder: (BuildContext context, int index) {
                           final ShareGrant grant = visible[index];
                           final ShareStatus status = _statusOf(grant);
@@ -342,8 +340,7 @@ class _ShareRow extends StatelessWidget {
                       : const Icon(Icons.block_outlined, size: 18),
                   label: const Text('Revoke'),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor:
-                        Theme.of(context).colorScheme.error,
+                    foregroundColor: Theme.of(context).colorScheme.error,
                   ),
                 ),
               ],

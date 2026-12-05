@@ -4,33 +4,36 @@ import '../../theme/bitlock_theme.dart';
 import '../../widgets/bitlock_widgets.dart';
 import 'share_models.dart';
 
-/// Outcome of a redemption attempt, as decided by the backend.
+/// Outcome of a redemption attempt.
 ///
-/// The values map to distinct server responses: the client reports
-/// what the server said and never treats a local guess as access.
+/// Redemption is decided on this device: the package is decrypted
+/// locally with the supplied credential, and when this device
+/// holds the grant record (always true on the owner's device) its
+/// expiry, revocation, and access limit are checked first. The
+/// client never treats a local guess as access — a wrong
+/// credential fails the package's own authentication.
 enum RedeemResult {
-  /// The server granted access.
-  success('Access granted by the server. The file will be downloaded '
-      'encrypted and opened here.'),
+  /// The package decrypted and the file was imported.
+  success('Access granted. The file was decrypted on this device '
+      'and added to your vault.'),
 
   /// The grant passed its expiry time.
-  expired('This link has expired. Ask the sender for a new link.'),
+  expired('This share has expired. Ask the sender for a new share.'),
 
   /// The owner revoked the grant.
-  revoked('This link was revoked by its owner.'),
+  revoked('This share was revoked by its owner.'),
 
   /// The grant reached its access limit.
-  exhausted('This link has no accesses left.'),
+  exhausted('This share has no accesses left.'),
 
-  /// The link or grant is not recognised.
-  invalid('This link is invalid or no longer exists.'),
+  /// The link or package is not recognised.
+  invalid('This link or package is invalid or no longer exists.'),
 
-  /// The passcode or recipient authentication failed.
+  /// The passcode or token did not authenticate the package.
   authFailed('That passcode was not accepted. Check it and try again.'),
 
-  /// The sharing backend could not be reached or is not configured.
-  backendUnavailable('The sharing service could not be reached. '
-      'It may not be configured yet — try again later.');
+  /// Sharing is not available in this build/session.
+  backendUnavailable('Sharing is not available here yet.');
 
   /// Creates a redeem result with its user-facing [message].
   const RedeemResult(this.message);
@@ -39,34 +42,51 @@ enum RedeemResult {
   final String message;
 }
 
-/// Recipient side: paste a BitLock share link, redeem it against the
-/// backend, and see a clear state for every outcome.
+/// Recipient side: pick the share package file you received,
+/// paste its share link (or type the passcode the sender gave
+/// you), and redeem it — decryption happens on this device and
+/// the file is imported into your vault.
 ///
 /// The link format is validated locally first (cheap syntax check
-/// only — it proves nothing about authorization). [onRedeem] then
-/// asks the server, which checks expiry, revocation, the access
-/// allowance, and the passcode, and only then releases ciphertext
-/// for local decryption.
+/// only — it proves nothing about authorization). [onRedeem]
+/// handles link-only redemption where a caller supports it;
+/// [onRedeemPackage] redeems an actual package file when
+/// [onPickSharePackage] is also supplied.
 class ReceivedFilesScreen extends StatefulWidget {
   /// Creates the received-files screen.
   const ReceivedFilesScreen({
     required this.onRedeem,
     this.incomingShares = const <ShareGrant>[],
     this.initialLink,
+    this.onPickSharePackage,
+    this.onRedeemPackage,
     super.key,
   });
 
-  /// Redeems a link (with an optional passcode) against the backend.
-  final Future<RedeemResult> Function(String link, String? passcode)
-      onRedeem;
+  /// Redeems a link (with an optional passcode).
+  final Future<RedeemResult> Function(String link, String? passcode) onRedeem;
 
-  /// Grants addressed to this user, as reported by the backend.
+  /// Files shared with this user, as recorded on this device.
   final List<ShareGrant> incomingShares;
 
   /// A share link delivered by a deep link, used to prefill the link
   /// field. Prefilling never redeems by itself: the user still taps
-  /// Redeem and the backend still decides.
+  /// Redeem and the credential still has to authenticate the
+  /// package.
   final String? initialLink;
+
+  /// Lets the user pick a received share package file, returning
+  /// its path or null when cancelled. When null, no package picker
+  /// is shown (link-only preview behaviour).
+  final Future<String?> Function()? onPickSharePackage;
+
+  /// Redeems a picked package file with the link/passcode
+  /// credential. Supplied together with [onPickSharePackage].
+  final Future<RedeemResult> Function(
+    String link,
+    String? passcode,
+    String packagePath,
+  )? onRedeemPackage;
 
   @override
   State<ReceivedFilesScreen> createState() => _ReceivedFilesScreenState();
@@ -80,6 +100,7 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
   String? _formatError;
   RedeemResult? _result;
   String? _appliedInitialLink;
+  String? _packagePath;
 
   @override
   void initState() {
@@ -112,8 +133,9 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
   }
 
   /// Local syntax check only: a `bitlock://share/<token>` deep link,
-  /// or an `https://` link with a token segment. Authorization is the
-  /// server's job and is never inferred from this check.
+  /// or an `https://` link with a token segment. Authorization is
+  /// never inferred from this check — the credential still has to
+  /// authenticate the package at redemption.
   static bool _looksLikeShareLink(String raw) {
     final String link = raw.trim();
     if (link.isEmpty || link.contains(' ')) {
@@ -129,10 +151,24 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
       if (uri == null || uri.host.isEmpty) {
         return false;
       }
-      return uri.pathSegments.isNotEmpty &&
-          uri.pathSegments.last.isNotEmpty;
+      return uri.pathSegments.isNotEmpty && uri.pathSegments.last.isNotEmpty;
     }
     return false;
+  }
+
+  Future<void> _pickPackage() async {
+    final Future<String?> Function()? pick = widget.onPickSharePackage;
+    if (pick == null || _busy) {
+      return;
+    }
+    final String? path = await pick();
+    if (!mounted || path == null) {
+      return;
+    }
+    setState(() {
+      _packagePath = path;
+      _formatError = null;
+    });
   }
 
   Future<void> _redeem() async {
@@ -147,14 +183,26 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
       });
       return;
     }
+    final Future<RedeemResult> Function(String, String?, String)?
+        redeemPackage = widget.onRedeemPackage;
+    final String? packagePath = _packagePath;
+    if (redeemPackage != null && packagePath == null) {
+      setState(() {
+        _formatError = 'Choose the share package file you received first.';
+        _result = null;
+      });
+      return;
+    }
     setState(() {
       _busy = true;
       _formatError = null;
       _result = null;
     });
     final String passcode = _passcodeController.text;
-    final RedeemResult result =
-        await widget.onRedeem(link, passcode.isEmpty ? null : passcode);
+    final String? passcodeOrNull = passcode.isEmpty ? null : passcode;
+    final RedeemResult result = redeemPackage != null
+        ? await redeemPackage(link, passcodeOrNull, packagePath!)
+        : await widget.onRedeem(link, passcodeOrNull);
     if (!mounted) {
       return;
     }
@@ -173,11 +221,32 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
         padding: const EdgeInsets.all(16),
         children: <Widget>[
           const Text(
-            'Paste a BitLock share link to open a file someone shared '
-            'with you. The server checks the link before anything is '
-            'downloaded, and the file is downloaded encrypted and '
-            'decrypted on this device.',
+            'Open a file someone shared with you: choose the share '
+            'package file you received, then enter its passcode — or '
+            'paste the share link when the sender set no passcode. '
+            'The package is decrypted on this device and imported '
+            'into your vault.',
           ),
+          if (widget.onPickSharePackage != null) ...<Widget>[
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _pickPackage,
+              icon: const Icon(Icons.folder_open_outlined),
+              label: Text(
+                _packagePath == null
+                    ? 'Choose share package file'
+                    : 'Share package chosen',
+              ),
+            ),
+            if (_packagePath != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  _packagePath!.split('/').last,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+          ],
           const SizedBox(height: 16),
           TextField(
             controller: _linkController,
@@ -260,8 +329,7 @@ class _ResultCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool ok = result == RedeemResult.success;
-    final Color color =
-        ok ? BitLockColors.success : BitLockColors.error;
+    final Color color = ok ? BitLockColors.success : BitLockColors.error;
     final IconData icon = ok
         ? Icons.check_circle_outline
         : result == RedeemResult.backendUnavailable

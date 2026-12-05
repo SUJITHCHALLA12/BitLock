@@ -6,14 +6,18 @@ import 'dart:typed_data';
 import 'package:bitlock_core/bitlock_core.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app/bitlock_shell.dart';
 import 'app/deep_link_service.dart';
 import 'data/local/settings_store.dart';
+import 'data/local/share_store.dart';
 import 'data/local/vault_store.dart';
 import 'features/audit/audit_log_screen.dart';
 import 'features/settings/settings_screen.dart';
+import 'features/share/create_share_screen.dart';
+import 'features/share/received_files_screen.dart';
 import 'features/share/share_models.dart';
 import 'features/vault/file_details_screen.dart';
 import 'features/vault/import_file_screen.dart';
@@ -33,8 +37,10 @@ import 'theme/bitlock_theme.dart';
 /// routes to its details screen, whose View / Export / Rename /
 /// Delete actions call the store; settings persist through a
 /// [SettingsStore]; share deep links route to the Received tab.
-/// Sharing stays honestly unconfigured (`backendConfigured: false`,
-/// no sample shares) until the sharing backend lands.
+/// Sharing is local (DECISIONS #15): a [ShareStore] over the same
+/// root creates encrypted share packages, records the real grants,
+/// and redeems received packages into the vault — no backend is
+/// involved, and no sample shares are shown.
 ///
 /// When storage is unavailable (for example in widget tests without
 /// platform channels), the store stays unset and [BitLockRoot] falls
@@ -55,12 +61,15 @@ class BitLockApp extends StatefulWidget {
 class _BitLockAppState extends State<BitLockApp> {
   VaultStore? _store;
   SettingsStore? _settingsStore;
+  ShareStore? _shareStore;
   BitLockSettingsData _settings = const BitLockSettingsData();
   final DeepLinkService _deepLinks = const DeepLinkService();
   String? _pendingShareLink;
   bool _hasVault = false;
   List<VaultEntry> _entries = const <VaultEntry>[];
   List<AuditLogEntry> _events = const <AuditLogEntry>[];
+  List<ShareGrant> _shares = const <ShareGrant>[];
+  List<ShareGrant> _receivedShares = const <ShareGrant>[];
 
   @override
   void initState() {
@@ -92,6 +101,7 @@ class _BitLockAppState extends State<BitLockApp> {
       final root = Directory('${docs.path}/bitlock');
       final store = VaultStore(root);
       final settingsStore = SettingsStore(File('${root.path}/settings.json'));
+      final shareStore = ShareStore(root);
       final settings = await settingsStore.load();
       // Sweep decrypted viewing temp files left behind by a crashed
       // or killed session before anything can open a new one.
@@ -103,6 +113,7 @@ class _BitLockAppState extends State<BitLockApp> {
       setState(() {
         _store = store;
         _settingsStore = settingsStore;
+        _shareStore = shareStore;
         _settings = settings;
         _hasVault = has;
       });
@@ -149,6 +160,8 @@ class _BitLockAppState extends State<BitLockApp> {
       setState(() {
         _entries = const <VaultEntry>[];
         _events = const <AuditLogEntry>[];
+        _shares = const <ShareGrant>[];
+        _receivedShares = const <ShareGrant>[];
       });
     }
   }
@@ -163,12 +176,21 @@ class _BitLockAppState extends State<BitLockApp> {
       for (final entry in entries) entry.id: entry.name,
     };
     final events = await store.auditEntries(names: names);
+    final shareStore = _shareStore;
+    List<ShareGrant> shares = const <ShareGrant>[];
+    List<ShareGrant> received = const <ShareGrant>[];
+    if (shareStore != null) {
+      shares = await shareStore.grants(namesById: names);
+      received = await shareStore.receivedShares(namesById: names);
+    }
     if (!mounted) {
       return;
     }
     setState(() {
       _entries = entries;
       _events = events;
+      _shares = shares;
+      _receivedShares = received;
     });
   }
 
@@ -185,7 +207,7 @@ class _BitLockAppState extends State<BitLockApp> {
           entry: entry,
           onView: () => _viewEntry(detailsContext, entry),
           onExport: () => _exportEntry(context, entry),
-          onShare: () => _shareEntry(context),
+          onShare: () => _shareEntry(context, entry),
           onRename: (String newName) =>
               _renameEntry(context, detailsContext, entry, newName),
           onDelete: () => _deleteEntry(context, detailsContext, entry),
@@ -288,14 +310,147 @@ class _BitLockAppState extends State<BitLockApp> {
     await _refresh();
   }
 
-  void _shareEntry(BuildContext context) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Sharing is not configured yet — no share was created.',
+  /// Share: route to the create-share screen; its callback builds
+  /// the encrypted package through the [ShareStore], records the
+  /// grant, and offers the package file for hand-off (the owner
+  /// picks a folder, exactly like Export, and sends the file from
+  /// there). Returns the share link, or null when creation failed.
+  Future<void> _shareEntry(BuildContext context, VaultEntry entry) async {
+    final store = _store;
+    final shareStore = _shareStore;
+    if (store == null || shareStore == null) {
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext shareContext) => CreateShareScreen(
+          fileName: entry.name,
+          onCreate: (ShareDraft draft) => _createShare(entry, draft),
         ),
       ),
     );
+    await _refresh();
+  }
+
+  Future<String?> _createShare(VaultEntry entry, ShareDraft draft) async {
+    final store = _store;
+    final shareStore = _shareStore;
+    if (store == null || shareStore == null) {
+      return null;
+    }
+    final ShareCreation creation;
+    try {
+      creation = await shareStore.createShare(
+        vault: store,
+        entry: entry,
+        draft: draft,
+      );
+    } on Object {
+      return null;
+    }
+    // Hand-off: copy the package into a folder the owner picks, so
+    // they can send it with any app. Skipping the pick leaves the
+    // package in the app's shares directory and the grant recorded;
+    // the link is still returned and shown.
+    try {
+      final String? directory = await FilePicker.platform.getDirectoryPath();
+      if (directory != null) {
+        File dest = File('$directory/${entry.name}.bitlock');
+        var attempt = 1;
+        while (await dest.exists()) {
+          attempt += 1;
+          dest = File('$directory/${entry.name} ($attempt).bitlock');
+        }
+        await creation.packageFile.copy(dest.path);
+      }
+    } on Object {
+      // The share exists even if the hand-off copy could not be
+      // written; the create screen still shows the link.
+    }
+    await _refresh();
+    return creation.link;
+  }
+
+  Future<bool> _revokeShare(ShareGrant grant) async {
+    final shareStore = _shareStore;
+    if (shareStore == null) {
+      return false;
+    }
+    final bool ok = await shareStore.revoke(grant.id);
+    await _refresh();
+    return ok;
+  }
+
+  Future<void> _copyShareLink(ShareGrant grant) async {
+    final shareStore = _shareStore;
+    if (shareStore == null) {
+      return;
+    }
+    final String? link = await shareStore.linkFor(grant);
+    if (link != null) {
+      await Clipboard.setData(ClipboardData(text: link));
+    }
+  }
+
+  Future<String?> _pickSharePackage() async {
+    try {
+      final result = await FilePicker.platform.pickFiles();
+      if (result == null || result.files.isEmpty) {
+        return null;
+      }
+      return result.files.first.path;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Redeems a received package: the credential is the passcode
+  /// when the user typed one, otherwise the token carried by the
+  /// share link itself. The store checks any grant record this
+  /// device holds, decrypts on-device, and imports into the vault.
+  Future<RedeemResult> _redeemPackage(
+    String link,
+    String? passcode,
+    String packagePath,
+  ) async {
+    final store = _store;
+    final shareStore = _shareStore;
+    if (store == null || shareStore == null) {
+      return RedeemResult.backendUnavailable;
+    }
+    String? credential = passcode;
+    if (credential == null || credential.isEmpty) {
+      final Uri? uri = Uri.tryParse(link.trim());
+      if (uri != null &&
+          uri.scheme == 'bitlock' &&
+          uri.host == 'share' &&
+          uri.pathSegments.length == 1) {
+        credential = uri.pathSegments.single;
+      }
+    }
+    if (credential == null || credential.isEmpty) {
+      return RedeemResult.invalid;
+    }
+    final ShareRedeem redeem = await shareStore.redeem(
+      vault: store,
+      packagePath: packagePath,
+      credential: credential,
+    );
+    await _refresh();
+    switch (redeem.outcome) {
+      case ShareRedeemOutcome.success:
+        return RedeemResult.success;
+      case ShareRedeemOutcome.expired:
+        return RedeemResult.expired;
+      case ShareRedeemOutcome.revoked:
+        return RedeemResult.revoked;
+      case ShareRedeemOutcome.exhausted:
+        return RedeemResult.exhausted;
+      case ShareRedeemOutcome.invalid:
+        return RedeemResult.invalid;
+      case ShareRedeemOutcome.authFailed:
+        return RedeemResult.authFailed;
+    }
   }
 
   /// Controlled viewing: decrypt through the store (in memory for
@@ -494,9 +649,14 @@ class _BitLockAppState extends State<BitLockApp> {
         onLockVault: store == null ? null : _onLockVault,
         hasVault: _hasVault,
         entries: store == null ? null : _entries,
-        shares: store == null ? null : const <ShareGrant>[],
+        shares: store == null ? null : _shares,
+        incomingShares: _receivedShares,
         events: store == null ? null : _events,
-        backendConfigured: false,
+        backendConfigured: store != null,
+        onRevokeShare: store == null ? null : _revokeShare,
+        onCopyShareLink: store == null ? null : _copyShareLink,
+        onPickSharePackage: store == null ? null : _pickSharePackage,
+        onRedeemPackage: store == null ? null : _redeemPackage,
         initialSettings: _settings,
         onSettingsChanged: store == null ? null : _onSettingsChanged,
         onClearTempFiles:
