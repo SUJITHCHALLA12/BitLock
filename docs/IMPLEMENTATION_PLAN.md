@@ -20,12 +20,24 @@ release-signing setup (DECISIONS #12; the Gradle side is in place, the
 workflow keystore-restore step must be pasted in via the GitHub web
 editor, and the user must create the keystore and add the secrets).
 
-Phase 3 (local share packages) is implemented in the working tree,
-pending push: sharing works end to end with no backend — encrypted
-share packages under a passcode or one-time token link, local grant
-records, on-device redemption into the recipient's vault (DECISIONS
-#15; see `docs/PHASE_REPORTS/phase-3-report.md`). The Supabase
-backend remains an unbuilt reservation for a future cloud phase.
+Phase 3 (local share packages) shipped on main as `198d7df`: sharing
+works end to end with no backend — encrypted share packages under a
+passcode or one-time token link, local grant records, on-device
+redemption into the recipient's vault (DECISIONS #15; see
+`docs/PHASE_REPORTS/phase-3-report.md`).
+
+Phase 4 (zero-knowledge cloud layer) is implemented on main: an
+optional Supabase backend that stores ciphertext only — vault backup
+and restore of the vault's encrypted containers, and a share relay
+for Phase 3 packages — behind per-install anonymous sign-in,
+owner-only RLS, and a verifier-hash RPC for share fetch (DECISIONS
+#16; schema and setup in `docs/supabase/`). The app side is complete
+and the build passes with no cloud configuration; going live needs
+the owner's Supabase project, the schema run, the two repository
+secrets, and the workflow dart-define patch, all in
+`docs/supabase/SETUP.md`. Live end-to-end verification against a real
+project is BLOCKED on those owner steps (see
+`docs/PHASE_REPORTS/phase-4-report.md`).
 
 ## Standing rules for any increment
 
