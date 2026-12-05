@@ -173,3 +173,16 @@ Flutter stable / AGP versions, or the Gradle signing edit.
 
 1. Stable signing secrets (above) — the user's move.
 2. On-device Phase 2 acceptance — the user's device.
+
+## Addendum (2026-12-05)
+
+The four gaps listed under "Deviations and known gaps" above —
+unrouted file-details actions and rename, session-only settings,
+unpersisted `lastAccessedAt`, and unwired deep-link routing — plus
+the 64 MiB in-memory viewing ceiling were closed the same day in
+`phase-2-addendum-report.md` (plan: `phase-2-addendum-plan.md`).
+The signing workflow step described above has also since landed
+(commits `7adef9a`, `e5dff11`) and the Build APK workflow is green
+with Flutter pinned to 3.35.7 (`c9f415b`); the four repository
+secrets and the on-device acceptance remain the user's, as recorded
+in the addendum report.
