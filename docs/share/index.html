@@ -28,12 +28,14 @@
     font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     font-size: 17px; word-break: break-all; color: #ffffff; margin-bottom: 12px;
   }
-  button, .open-btn {
+  button, .open-btn, .download-btn {
     display: inline-block; border: 0; border-radius: 10px; cursor: pointer;
     font-size: 15px; font-weight: 600; padding: 12px 18px; text-decoration: none;
   }
   .open-btn { background: #ffb454; color: #161006; width: 100%;
     text-align: center; margin-bottom: 12px; }
+  .download-btn { background: #232c3b; color: #f2f5f9; width: 100%;
+    text-align: center; margin-bottom: 16px; }
   .copy-btn { background: #232c3b; color: #f2f5f9; }
   .steps { margin: 0 0 16px; padding-left: 20px; color: #c3cad4; line-height: 1.6; }
   .privacy { font-size: 13px; color: #8b96a5; }
@@ -74,9 +76,10 @@
        Received.</p>
   </div>
 
-  <p>Don't have BitLock? Get it from the
-     <a href="https://github.com/SUJITHCHALLA12/BitLock/releases">BitLock
-     releases page</a>.</p>
+  <p>Don't have BitLock? Download the app directly — one tap, and
+     the APK lands in your Downloads:</p>
+  <a class="download-btn"
+     href="https://github.com/SUJITHCHALLA12/BitLock/releases/download/latest/bitlock.apk">Download BitLock</a>
   <p class="privacy">Privacy: the code after the <code>#</code> is
      read only by this page, on your device. Browsers never send
      that part of a link to the server hosting the page, and this
