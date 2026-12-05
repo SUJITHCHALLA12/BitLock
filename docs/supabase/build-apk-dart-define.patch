@@ -1,0 +1,53 @@
+# Workflow change for the Phase 4 cloud layer — APPLY BY HAND.
+#
+# The GitHub connector cannot edit .github/workflows (it returns
+# 403), so this change is prepared as a patch instead of being
+# pushed. Apply it one of two ways:
+#
+#   1. Locally:  git apply docs/supabase/build-apk-dart-define.patch
+#      (run from the repository root; the patch is generated against
+#      .github/workflows/build-apk.yml at Phase 4 start, commit
+#      198d7df — if the workflow has changed since, apply the same
+#      edit by hand), then commit and push.
+#   2. In the GitHub web editor: open .github/workflows/build-apk.yml,
+#      replace the single step `- run: flutter build apk --release`
+#      with the "Build release APK" step shown as added lines below,
+#      and commit.
+#
+# What it does: passes the SUPABASE_URL and SUPABASE_ANON_KEY
+# repository secrets to the APK build as --dart-define values. With
+# the secrets absent it runs the exact old build command, so CI
+# stays green before the secrets land. See docs/supabase/SETUP.md.
+#
+# -------------------------------------------------------------------
+diff --git a/.github/workflows/build-apk.yml b/.github/workflows/build-apk.yml
+index 26da499..be606c7 100644
+--- a/.github/workflows/build-apk.yml
++++ b/.github/workflows/build-apk.yml
+@@ -44,7 +44,25 @@ jobs:
+             "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+ 
+       - run: flutter pub get
+-      - run: flutter build apk --release
++
++      # Cloud layer (Phase 4): the Supabase project URL and anon key
++      # reach the app only as dart-defines built from repository
++      # secrets; they are never committed. Until the secrets exist
++      # the build is exactly the old one and the app reports cloud
++      # as not configured. See docs/supabase/SETUP.md.
++      - name: Build release APK
++        env:
++          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
++          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
++        run: |
++          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
++            flutter build apk --release \
++              --dart-define=SUPABASE_URL="$SUPABASE_URL" \
++              --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
++          else
++            echo "SUPABASE_URL / SUPABASE_ANON_KEY secrets not set; building without cloud defines."
++            flutter build apk --release
++          fi
+ 
+       - name: Rename APK
+         run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/bitlock.apk
