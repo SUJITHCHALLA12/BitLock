@@ -88,3 +88,15 @@ The reported error was "Kotlin 2.1.0 is below Flutter's minimum supported 2.2.20
 for every build type, so the successful release build proves the reported error is
 resolved. A local `flutter build apk --debug` remains environment-blocked (no
 Android SDK on the verification machine); it is not marked passed.
+
+## Gate close-out — 2026-12-05
+
+The Phase 0 gate items left open above have since been satisfied by recorded
+evidence: package lockfiles are generated and committed; core and app analyzers
+and test suites pass locally and in CI; the Git repository lives at
+`SUJITHCHALLA12/BitLock` with the full commit history; and the Android release
+build is proven by CI **Build APK** runs #6–#9 (run #9 on the Phase 2 UI commit
+`7f8ad61`, 2026-10-27, published `bitlock.apk` to the `latest` release). The
+local `flutter build apk --debug` remains environment-blocked on machines
+without an Android SDK and is recorded as such, not as a failure of the app.
+Phase 0 is **closed** on this evidence.

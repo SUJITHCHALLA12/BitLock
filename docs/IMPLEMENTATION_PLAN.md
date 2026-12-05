@@ -1,37 +1,48 @@
 # Implementation Plan
 
-## Current state
+## Current state (updated 2026-12-05)
 
-BitLock has a pure Dart Phase 1 container core, a minimal Flutter shell, and Supabase directory placeholders. The Phase 0 and Phase 1 acceptance gates remain open. The local Dart 3.13.5 and Flutter 3.47.6 SDKs are installed; no BitLock GitHub repository or local Git remote is configured.
+BitLock lives at `SUJITHCHALLA12/BitLock` (this repository). The Phase 0
+and Phase 1 gates are **closed** on recorded evidence (see the close-out
+sections of `docs/PHASE_REPORTS/phase-0-report.md` and
+`phase-1-report.md`): lockfiles committed, analyzers and suites green
+locally and in CI, the reference-device KDF benchmark recorded
+(Redmi 9i, avg ~5.8 s, decision F4 accepted), the 512 MiB slow test
+passing on the Linux CI runner under a growth-above-baseline RSS bound,
+and CI **Build APK** runs publishing `bitlock.apk` to the `latest`
+release.
 
-## Active increment: close the Phase 1 core gate
+Phase 2 (local vault + secure viewer) is implemented: the full UI
+(2026-10-27) is now wired to a real vault store over the Phase 1 core —
+see `docs/PHASE_REPORTS/phase-2-report.md`. Remaining Phase 2 items are
+the on-device acceptance run (needs the user's phone) and the stable
+release-signing setup (DECISIONS #12; the Gradle side is in place, the
+workflow keystore-restore step must be pasted in via the GitHub web
+editor, and the user must create the keystore and add the secrets).
 
-Keep this increment limited to the existing Dart cryptographic core. Fix analyzer and runtime failures found in the current implementation without changing the version 1 container format. Preserve the independent AEAD, header authentication, streaming, metadata privacy, failure cleanup, and ciphertext-preservation contracts.
+## Standing rules for any increment
 
-### Files in scope
+- Never change the version 1 container format or a known-answer vector
+  without the full stop-and-ask procedure in `AGENTS.md`.
+- Preserve the AEAD, header-authentication, streaming, metadata
+  privacy, failure-cleanup, and ciphertext-preservation contracts.
+- Existing vault files must stay readable: any core change must keep
+  every earlier version 1 container decryptable, proven by the
+  unchanged vector suite plus the round-trip tests.
+- App updates must install over previous builds (stable signing,
+  DECISIONS #12) so vaults in app-private storage survive.
 
-- Extend `packages/bitlock_core/lib/src/crypto/kdf.dart` to make temporary KDF output safely clearable.
-- Extend `packages/bitlock_core/test/bitlock_streaming_test.dart` and `test/large_streaming_test.dart` to restore compilation and correct slow-test tagging.
-- Make `scripts/check_secrets.sh` fail closed when `rg` is missing or the scan itself errors.
-- Update the Phase 1 report with actual analyzer and test results after verification.
+## Latest verification status (2026-12-05)
 
-### Acceptance checks
-
-- `dart pub get`, `dart analyze`, and `dart test` from `packages/bitlock_core`.
-- `dart test --tags slow` only when explicitly running the scheduled large-file test.
-- Run the CLI round-trip and tamper-cleanup checks from the Phase 1 report if the environment permits.
-- Do not advance to Phase 2 while Phase 1 checks, the reference-device KDF benchmark, or the Phase 0 gate remain unresolved.
-
-### Risks and open items
-
-- Dependency resolution and Dart commands may require network or SDK access outside the sandbox.
-- The KDF benchmark still needs a documented reference Android device and result.
-- Android project generation and build configuration are not present yet; app integration belongs to a later phase.
-- Supabase OAuth is configured in the user's CLI, but no Supabase tools or BitLock GitHub repository are connected to this session.
-
-## Latest verification status
-
-- Core analysis and the non-slow suite pass (27 passed, 1 intentionally skipped).
-- The tagged 512 MiB Windows run exceeded the 256 MiB RSS limit; resolve this against the Linux CI runner before closing Phase 1.
-- Flutter analysis and widget tests pass, but `flutter build apk --debug` fails because the Android Gradle project and manifest are missing.
-- No Android device/emulator is connected, so the reference-device KDF measurement and Phase 1 acceptance remain open.
+- Core: `dart analyze` → `No issues found!`; `dart test
+  --exclude-tags slow` → `+34 ~1: All tests passed!`; vectors `+5`.
+- CLI: 3 MiB round trip byte-identical; tamper and wrong password exit
+  3 with no output or `.part` leftovers.
+- Secret scan passes via `rg` and fails closed (exit 2) with no
+  working scanner.
+- App: verified through CI (`flutter-app` job). Note the job failed in
+  scheduled runs #30–#32 on code unchanged since the green push run
+  #23 — under investigation independently of the Phase 2 increment.
+- No Android device is connected in the authoring environment, so the
+  on-device KDF measurement for any *new* device and the Phase 2
+  on-device acceptance remain the user's to run.

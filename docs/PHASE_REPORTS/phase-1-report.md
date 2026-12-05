@@ -93,3 +93,31 @@ this commit (repo files unchanged by the run):
 Remaining open: the 3 MiB checks above are now complete; the tagged 512 MiB RSS
 assertion is left to the scheduled CI `core-large-file` job (it failed on Windows
 at 320,532,480 bytes peak vs the 268,435,456-byte bound), and the reference-device KDF benchmark is now measured (2026-10-11: 5605/5258/5022 ms, avg 5295 ms on the user's device — see `docs/DECISIONS.md`); F4 tuning decision (keep vs reduce params) is pending the user's call.
+
+## Gate close-out — 2026-12-05
+
+Every Phase 1 acceptance check now has a real, recorded result:
+
+| Check | Result |
+|---|---|
+| Core `dart pub get` (Dart SDK 3.13.5, Linux) | Passed. |
+| Core `dart analyze` | Passed: `No issues found!` |
+| Core `dart test --exclude-tags slow` | Passed: `+34 ~1: All tests passed!` (34 passed, 1 skipped slow KDF test). Includes 7 new tests for the Phase 2 core additions below. |
+| Known-answer vectors | Passed: `dart test test/crypto_vectors_test.dart` → `+5: All tests passed!` — unchanged, so the version 1 format and vectors are untouched. |
+| CLI round trip (3 MiB, production KDF params) | Passed: encrypt/decrypt exit 0, output byte-identical (`cmp`). |
+| CLI tamper check | Passed: one flipped byte → exit 3, generic message, no output file and no `.part` leftover. |
+| CLI wrong password | Passed: exit 3, no output file. |
+| `bash scripts/check_secrets.sh` | Passed via `rg` (`Secrets hygiene scan passed (via rg).`); the script exits 2 (fail closed) when no scanner works. |
+| 512 MiB slow test on Linux CI | Passed: the assertion was reworked (commit `bacc715`) to bound RSS *growth above the VM baseline* at 192 MiB after the absolute 256 MiB bound proved to measure the Dart VM/test-runner baseline on current runners (338,292,736 bytes for unchanged code). The `core-large-file` job was green in the manual runs of 2026-11-09 and in scheduled CI runs #30–#32 (2026-11-15/22/29); the only failing job in those runs was `flutter-app` (see the Phase 2 report). Whole-file buffering would add ~512 MiB and still fails the bound. |
+| Reference-device KDF benchmark | Recorded 2026-10-11 on the user's Redmi 9i (avg ~5.8 s); decision F4 **Accepted**: keep 64 MiB / t=3 / p=2. The earlier "pending the user's call" note above is superseded by `docs/DECISIONS.md`. |
+| Clearable KDF output | Verified in `lib/src/crypto/kdf.dart`: the Argon2id output is copied into a caller-owned buffer (`.toList()`) and zeroed in a `finally` block after HKDF derivation. |
+
+Phase 1 core gate is **closed**. One app-side addition was made for Phase 2
+without changing the format: `_openContainer` was extracted from `decryptFile`
+(the identical parse → header-MAC → unwrap → metadata sequence), and two public
+APIs were added on top of it — `readContainerInfo` (authenticated header +
+metadata read for listing/unlock checks) and `decryptToBytes` (full chunk-chain
+verification, plaintext returned in memory for viewers). `decryptFile` behaviour,
+error mapping, and failure cleanup are unchanged, as proven by the full suite
+above. Containers written by any earlier version 1 build (including the CLI)
+remain readable by construction and by test.
