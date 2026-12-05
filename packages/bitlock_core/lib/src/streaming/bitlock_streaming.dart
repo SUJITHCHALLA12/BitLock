@@ -131,6 +131,71 @@ Future<void> encryptFile(String inputPath, String outputPath, String password, {
   }
 }
 
+/// An opened container: header authenticated, DEK unwrapped, and the
+/// encrypted metadata record decrypted. Ownership of [dek] passes to the
+/// caller, who must clear it when done.
+class _OpenedContainer {
+  _OpenedContainer({required this.parsed, required this.dek, required this.metadata});
+
+  /// The parsed header, authenticated prefix, and header MAC.
+  final ParsedHeader parsed;
+
+  /// The unwrapped data-encryption key. Caller-owned; clear after use.
+  final List<int> dek;
+
+  /// The decrypted container metadata.
+  final BitlockMetadata metadata;
+}
+
+/// Maps low-level parse/type failures to the generic integrity error, so
+/// callers never surface format internals. Returns null for errors that
+/// are not integrity failures.
+BitlockIntegrityException? _asIntegrityError(Object error) => error is BitlockIntegrityException
+    ? error
+    : error is FormatException || error is RangeError || error is TypeError || error is ArgumentError
+        ? const BitlockIntegrityException('Invalid or unauthenticated BitLock data')
+        : null;
+
+/// Reads and authenticates the header and metadata record of the container
+/// open in [input], leaving the file positioned at the first data chunk.
+///
+/// Throws [BitlockIntegrityException] on any authentication failure. The
+/// returned DEK is caller-owned and must be cleared by the caller; if this
+/// function itself fails after unwrapping, it clears the DEK before
+/// throwing.
+Future<_OpenedContainer> _openContainer(RandomAccessFile input, String password) async {
+  final fixed = await _readExact(input, 9);
+  final jsonLength = ByteData.sublistView(Uint8List.fromList(fixed), 5, 9).getUint32(0, Endian.big);
+  if (jsonLength == 0 || jsonLength > BitlockFormat.maxHeaderJsonLength) {
+    throw const BitlockIntegrityException('Invalid or unauthenticated BitLock data');
+  }
+  final headerBytes = [...fixed, ...await _readExact(input, jsonLength + BitlockFormat.tagLength)];
+  final parsed = BitlockHeader.parse(headerBytes);
+  final keys = await deriveKeys(password, parsed.header.salt, parsed.header.kdf);
+  final expectedMac = await computeHeaderMac(keys.headerMacKey, parsed.prefix);
+  if (!constantTimeMacEquals(expectedMac, parsed.mac)) {
+    throw const BitlockIntegrityException('Invalid password or BitLock data');
+  }
+  final dek = await unwrapDek(parsed.header.wrappedDek, keys.kek, parsed.header.fileId);
+  final metadataRecord = await _readExact(input, _metadataRecordLength(input, parsed.header));
+  try {
+    final metadataBytes = await decryptAead(metadataRecord, SecretKey(dek),
+        aad: _metaAad(parsed.header.fileId, parsed.mac));
+    try {
+      return _OpenedContainer(
+        parsed: parsed,
+        dek: dek,
+        metadata: BitlockMetadata.fromJson(jsonDecode(utf8.decode(metadataBytes))),
+      );
+    } finally {
+      metadataBytes.fillRange(0, metadataBytes.length, 0);
+    }
+  } on Object {
+    dek.fillRange(0, dek.length, 0);
+    throw const BitlockIntegrityException('Invalid password or BitLock data');
+  }
+}
+
 /// Authenticates a container and writes its plaintext only after full validation.
 ///
 /// Plaintext is first written to `<outputPath>.part`; it is renamed only after
@@ -148,33 +213,10 @@ Future<BitlockMetadata> decryptFile(String inputPath, String outputPath, String 
   var ownsPart = false;
   var inputOpen = true;
   try {
-    final fixed = await _readExact(input, 9);
-    final jsonLength = ByteData.sublistView(Uint8List.fromList(fixed), 5, 9).getUint32(0, Endian.big);
-    if (jsonLength == 0 || jsonLength > BitlockFormat.maxHeaderJsonLength) {
-      throw const BitlockIntegrityException('Invalid or unauthenticated BitLock data');
-    }
-    final headerBytes = [...fixed, ...await _readExact(input, jsonLength + BitlockFormat.tagLength)];
-    final parsed = BitlockHeader.parse(headerBytes);
-    final keys = await deriveKeys(password, parsed.header.salt, parsed.header.kdf);
-    final expectedMac = await computeHeaderMac(keys.headerMacKey, parsed.prefix);
-    if (!constantTimeMacEquals(expectedMac, parsed.mac)) {
-      throw const BitlockIntegrityException('Invalid password or BitLock data');
-    }
-    dek = await unwrapDek(parsed.header.wrappedDek, keys.kek, parsed.header.fileId);
-
-    final metadataRecord = await _readExact(input, _metadataRecordLength(input, parsed.header));
-    late final BitlockMetadata metadata;
-    try {
-      final metadataBytes = await decryptAead(metadataRecord, SecretKey(dek),
-          aad: _metaAad(parsed.header.fileId, parsed.mac));
-      try {
-        metadata = BitlockMetadata.fromJson(jsonDecode(utf8.decode(metadataBytes)));
-      } finally {
-        metadataBytes.fillRange(0, metadataBytes.length, 0);
-      }
-    } on Object {
-      throw const BitlockIntegrityException('Invalid password or BitLock data');
-    }
+    final opened = await _openContainer(input, password);
+    dek = opened.dek;
+    final parsed = opened.parsed;
+    final metadata = opened.metadata;
 
     await File(partPath).create(exclusive: true);
     ownsPart = true;
@@ -218,11 +260,105 @@ Future<BitlockMetadata> decryptFile(String inputPath, String outputPath, String 
     if (ownsPart) {
       try { if (await part.exists()) await part.delete(); } on Object { /* Preserve the original failure. */ }
     }
-    final integrityError = error is BitlockIntegrityException
-        ? error
-        : error is FormatException || error is RangeError || error is TypeError || error is ArgumentError
-            ? const BitlockIntegrityException('Invalid or unauthenticated BitLock data')
-            : null;
+    final integrityError = _asIntegrityError(error);
+    if (integrityError != null) {
+      if (integrityObserver != null) {
+        try { await integrityObserver.onIntegrityFailure(); } on Object { /* Preserve the generic integrity failure. */ }
+      }
+      throw integrityError;
+    }
+    rethrow;
+  } finally {
+    final dataKey = dek;
+    if (dataKey != null) dataKey.fillRange(0, dataKey.length, 0);
+  }
+}
+
+/// Authenticated facts about a container, as returned by
+/// [readContainerInfo]: the decrypted metadata plus the plaintext length
+/// recorded in the authenticated header.
+class BitlockContainerInfo {
+  /// Creates container information.
+  const BitlockContainerInfo({required this.metadata, required this.plaintextLength});
+
+  /// The decrypted container metadata.
+  final BitlockMetadata metadata;
+
+  /// The plaintext length recorded in the authenticated header.
+  final int plaintextLength;
+}
+
+/// Authenticates a container's header and metadata record and returns the
+/// decrypted metadata and plaintext length without reading the data
+/// chunks.
+///
+/// This authenticates the header (via its MAC) and the metadata record
+/// (via its AEAD tag) only; it does not verify the chunk chain. Use it
+/// for listing and unlock checks; use [decryptFile] or [decryptToBytes]
+/// when the content itself is consumed.
+Future<BitlockContainerInfo> readContainerInfo(String inputPath, String password) async {
+  final input = await File(inputPath).open(mode: FileMode.read);
+  try {
+    final opened = await _openContainer(input, password);
+    try {
+      return BitlockContainerInfo(
+        metadata: opened.metadata,
+        plaintextLength: opened.parsed.header.plaintextLength,
+      );
+    } finally {
+      opened.dek.fillRange(0, opened.dek.length, 0);
+    }
+  } catch (error) {
+    final integrityError = _asIntegrityError(error);
+    if (integrityError != null) throw integrityError;
+    rethrow;
+  } finally {
+    await input.close();
+  }
+}
+
+/// Fully authenticates a container and returns its plaintext in memory.
+///
+/// Every chunk is verified exactly as in [decryptFile]; nothing is
+/// written to disk. The whole plaintext is held in memory, so callers
+/// must only use this for files that fit comfortably in memory (for
+/// example, files about to be shown in a viewer). The returned bytes
+/// are caller-owned; clear them when they are no longer needed.
+Future<List<int>> decryptToBytes(String inputPath, String password, {
+  BitlockIntegrityObserver? integrityObserver,
+}) async {
+  final input = await File(inputPath).open(mode: FileMode.read);
+  List<int>? dek;
+  var inputOpen = true;
+  try {
+    final opened = await _openContainer(input, password);
+    dek = opened.dek;
+    final parsed = opened.parsed;
+    final header = parsed.header;
+    final count = header.chunkCount;
+    if (count - 1 > 0xffffffff) throw const BitlockIntegrityException('Invalid or unauthenticated BitLock data');
+    final builder = BytesBuilder(copy: false);
+    for (var index = 0; index < count; index++) {
+      final plainLength = header.plaintextLength == 0 ? 0 : min(header.chunkSize, header.plaintextLength - index * header.chunkSize);
+      final record = await _readExact(input, BitlockFormat.nonceLength + plainLength + BitlockFormat.tagLength);
+      late final List<int> plaintext;
+      try {
+        plaintext = await decryptAead(record, SecretKey(dek),
+            aad: _chunkAad(header.fileId, index, index == count - 1, parsed.mac));
+      } on Object {
+        throw const BitlockIntegrityException('Invalid password or BitLock data');
+      }
+      builder.add(plaintext);
+    }
+    if ((await input.read(1)).isNotEmpty) throw const BitlockIntegrityException('Invalid or unauthenticated BitLock data');
+    await input.close();
+    inputOpen = false;
+    return builder.takeBytes();
+  } catch (error) {
+    if (inputOpen) {
+      try { await input.close(); } on Object { /* Continue cleanup after close errors. */ }
+    }
+    final integrityError = _asIntegrityError(error);
     if (integrityError != null) {
       if (integrityObserver != null) {
         try { await integrityObserver.onIntegrityFailure(); } on Object { /* Preserve the generic integrity failure. */ }
