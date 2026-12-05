@@ -8,9 +8,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'app/bitlock_shell.dart';
 import 'app/deep_link_service.dart';
+import 'app/incoming_file_service.dart';
+import 'app/share_link.dart';
 import 'data/local/settings_store.dart';
 import 'data/local/share_store.dart';
 import 'data/local/vault_store.dart';
@@ -73,7 +76,11 @@ class _BitLockAppState extends State<BitLockApp> {
   ShareDraft? _pendingUploadDraft;
   BitLockSettingsData _settings = const BitLockSettingsData();
   final DeepLinkService _deepLinks = const DeepLinkService();
+  final IncomingFileService _incomingFiles = const IncomingFileService();
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
   String? _pendingShareLink;
+  String? _pendingSharePackagePath;
   bool _hasVault = false;
   List<VaultEntry> _entries = const <VaultEntry>[];
   List<AuditLogEntry> _events = const <AuditLogEntry>[];
@@ -91,6 +98,16 @@ class _BitLockAppState extends State<BitLockApp> {
         }
       }),
     );
+    _incomingFiles.setFileHandler(
+      (String path) => unawaited(_onIncomingFile(path)),
+    );
+    unawaited(
+      _incomingFiles.initialFile().then((String? path) {
+        if (path != null) {
+          unawaited(_onIncomingFile(path));
+        }
+      }),
+    );
     _initStore();
   }
 
@@ -101,6 +118,50 @@ class _BitLockAppState extends State<BitLockApp> {
     }
     setState(() {
       _pendingShareLink = link;
+    });
+  }
+
+  /// A file handed over by another app (a `.bitlock` attachment
+  /// opened with BitLock). Screened before routing — the manifest
+  /// can only filter by the generic binary MIME type, so any app
+  /// can offer BitLock any file; a file that does not carry the
+  /// container header is refused here with a plain message instead
+  /// of failing later as a "wrong passcode". A file that passes is
+  /// routed to the Received tab preselected; redemption (with its
+  /// own authentication) is still the user's explicit tap.
+  Future<void> _onIncomingFile(String path) async {
+    final File file = File(path);
+    var ok = false;
+    try {
+      if (await file.exists() && await file.length() >= 5) {
+        final handle = await file.open();
+        try {
+          final Uint8List head = await handle.read(5);
+          ok = IncomingFileService.looksLikeContainerHeader(head);
+        } finally {
+          await handle.close();
+        }
+      }
+    } on Object {
+      ok = false;
+    }
+    if (!ok) {
+      _messengerKey.currentState?.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'That file is not a BitLock share package, so it was '
+            'not opened.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (!mounted) {
+      _pendingSharePackagePath = path;
+      return;
+    }
+    setState(() {
+      _pendingSharePackagePath = path;
     });
   }
 
@@ -206,23 +267,37 @@ class _BitLockAppState extends State<BitLockApp> {
   /// so the returned code both fetches and opens the package; for
   /// a passcode share the service generates a separate download
   /// token and the passcode still gates opening.
-  Future<String?> _uploadShareForRecipient() async {
+  ///
+  /// Every failure returns its specific reason (owner report,
+  /// 2026-12-05: a bare null made "cloud off in Settings"
+  /// indistinguishable from a network failure, so the owner could
+  /// not tell whether the upload had worked or why not).
+  Future<ShareUploadResult> _uploadShareForRecipient() async {
     final cloud = _cloudService;
     final creation = _pendingUploadCreation;
     final draft = _pendingUploadDraft;
     if (cloud == null || creation == null || draft == null) {
-      return null;
+      return const ShareUploadResult.failure(
+        'The upload is unavailable right now. Create the share '
+        'again and try uploading straight away.',
+      );
     }
-    if (!_cloudReady) {
-      return null;
+    if (!cloud.isConfigured) {
+      return const ShareUploadResult.failure(
+        'Cloud is not configured in this build, so there is '
+        'nowhere to upload to.',
+      );
+    }
+    if (!_settings.cloudEnabled) {
+      return const ShareUploadResult.failure(
+        'Cloud is turned off. Turn on Cloud in Settings, then '
+        'come back and tap Upload again.',
+      );
     }
     try {
       String? relayCredential;
       if (!draft.hasPasscode) {
-        final Uri? uri = Uri.tryParse(creation.link);
-        if (uri != null && uri.pathSegments.length == 1) {
-          relayCredential = uri.pathSegments.single;
-        }
+        relayCredential = ShareLinks.valueFrom(creation.link);
       }
       final upload = await cloud.uploadSharePackage(
         packageFile: creation.packageFile,
@@ -230,9 +305,54 @@ class _BitLockAppState extends State<BitLockApp> {
         expiresAt: draft.expiresAt,
       );
       await cloud.noteShareUpload(creation.grant.id, upload.objectId);
-      return upload.code;
+      return ShareUploadResult.success(upload.code);
+    } on CloudException catch (e) {
+      return ShareUploadResult.failure(e.message);
     } on Object {
+      return const ShareUploadResult.failure(
+        'Upload failed. Check your connection and try again.',
+      );
+    }
+  }
+
+  /// Sends the most recently created share package through the
+  /// platform share sheet as a document attachment (WhatsApp,
+  /// Telegram, …). What leaves the device is the encrypted
+  /// package itself — the same ciphertext the cloud relay
+  /// carries; the temp copy lives in the cache directory under
+  /// the shared file's display name plus `.bitlock`, matching
+  /// the folder hand-off's naming (the name is the sender's own
+  /// label for the file; the container's metadata stays
+  /// encrypted inside it).
+  Future<String?> _sendSharePackageFile() async {
+    final creation = _pendingUploadCreation;
+    if (creation == null) {
+      return 'The share package is unavailable. Create the share '
+          'again and try sending straight away.';
+    }
+    try {
+      final temp = await getTemporaryDirectory();
+      final outDir = Directory('${temp.path}/bitlock-share-out');
+      await outDir.create(recursive: true);
+      final String safeName = creation.grant.fileName.replaceAll(
+        RegExp(r'[^A-Za-z0-9._-]'),
+        '_',
+      );
+      final File dest = File('${outDir.path}/$safeName.bitlock');
+      await creation.packageFile.copy(dest.path);
+      final String? value = ShareLinks.valueFrom(creation.link);
+      await SharePlus.instance.share(
+        ShareParams(
+          files: <XFile>[XFile(dest.path)],
+          text: value == null ? null : ShareLinks.shareMessage(value),
+          subject: 'BitLock encrypted share package',
+        ),
+      );
       return null;
+    } on Object {
+      return 'The share sheet could not be opened. The package '
+          'file was saved when the share was created — you can '
+          'send it from that folder instead.';
     }
   }
 
@@ -449,6 +569,7 @@ class _BitLockAppState extends State<BitLockApp> {
               (_cloudService?.isConfigured ?? false)
                   ? _uploadShareForRecipient
                   : null,
+          onSendPackageFile: _sendSharePackageFile,
         ),
       ),
     );
@@ -557,13 +678,9 @@ class _BitLockAppState extends State<BitLockApp> {
     }
     String? credential = passcode;
     if (credential == null || credential.isEmpty) {
-      final Uri? uri = Uri.tryParse(link.trim());
-      if (uri != null &&
-          uri.scheme == 'bitlock' &&
-          uri.host == 'share' &&
-          uri.pathSegments.length == 1) {
-        credential = uri.pathSegments.single;
-      }
+      // Accepts the bitlock:// link, the https landing URL, or a
+      // bare code — every shape ShareLinks recognises.
+      credential = ShareLinks.valueFrom(link);
     }
     if (credential == null || credential.isEmpty) {
       return RedeemResult.invalid;
@@ -776,6 +893,7 @@ class _BitLockAppState extends State<BitLockApp> {
     final store = _store;
     return MaterialApp(
       title: 'BitLock',
+      scaffoldMessengerKey: _messengerKey,
       theme: BitLockTheme.dark(),
       darkTheme: BitLockTheme.dark(),
       home: BitLockRoot(
@@ -816,6 +934,14 @@ class _BitLockAppState extends State<BitLockApp> {
           if (mounted) {
             setState(() {
               _pendingShareLink = null;
+            });
+          }
+        },
+        sharePackagePath: _pendingSharePackagePath,
+        onSharePackageConsumed: () {
+          if (mounted) {
+            setState(() {
+              _pendingSharePackagePath = null;
             });
           }
         },
