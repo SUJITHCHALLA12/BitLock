@@ -372,6 +372,146 @@ Future<List<int>> decryptToBytes(String inputPath, String password, {
   }
 }
 
+/// Rewrites a container with a new file name in its encrypted
+/// metadata, producing the rewritten container at [outputPath].
+///
+/// The name lives only in the metadata record, which is AEAD-sealed
+/// under the file's DEK with AAD bound to the file ID and header MAC.
+/// Renaming therefore re-seals only that record (fresh nonce, same
+/// DEK and AAD, same MIME type and creation time) and copies the
+/// header bytes and every data-chunk byte verbatim — the data is
+/// never decrypted or re-encrypted, the DEK does not change, and the
+/// container format is untouched.
+///
+/// Failure behaviour matches [decryptFile]: plaintext is staged in
+/// `<outputPath>.part` and installed only after the header, metadata,
+/// the exact chunk region, and end-of-file have all been verified;
+/// any failure deletes the `.part` file, leaves nothing at
+/// [outputPath], and surfaces only the generic
+/// [BitlockIntegrityException]. Throws [ArgumentError] when the
+/// renamed metadata would exceed the format's metadata size limit.
+Future<BitlockMetadata> renameContainer(
+  String inputPath,
+  String outputPath,
+  String password, {
+  required String newFilename,
+  BitlockIntegrityObserver? integrityObserver,
+}) async {
+  final partPath = '$outputPath.part';
+  if (await File(outputPath).exists()) {
+    throw FileSystemException('Output already exists', outputPath);
+  }
+  if (await File(partPath).exists()) {
+    throw FileSystemException('Temporary output already exists', partPath);
+  }
+  final input = await File(inputPath).open(mode: FileMode.read);
+  RandomAccessFile? output;
+  List<int>? dek;
+  var ownsPart = false;
+  var inputOpen = true;
+  var outputStarted = false;
+  try {
+    final opened = await _openContainer(input, password);
+    dek = opened.dek;
+    final parsed = opened.parsed;
+    final header = parsed.header;
+    final metadata = BitlockMetadata(
+      filename: newFilename,
+      mimeType: opened.metadata.mimeType,
+      createdAt: opened.metadata.createdAt,
+    );
+    final metadataPlaintext = utf8.encode(jsonEncode(metadata.toJson()));
+    try {
+      if (metadataPlaintext.length > 4096) {
+        throw ArgumentError('Metadata exceeds 4096 bytes');
+      }
+      final metadataNonce = secureRandomBytes(BitlockFormat.nonceLength);
+      final metadataRecord = await encryptAead(
+        metadataPlaintext,
+        SecretKey(dek),
+        metadataNonce,
+        aad: _metaAad(header.fileId, parsed.mac),
+      );
+
+      await File(partPath).create(exclusive: true);
+      ownsPart = true;
+      outputStarted = true;
+      output = await File(partPath).open(mode: FileMode.writeOnly);
+      await output.writeFrom([...parsed.prefix, ...parsed.mac]);
+      await output.writeFrom(metadataRecord);
+      // Copy the data-chunk region verbatim: exactly the chunk
+      // records, nothing more, then require end-of-file so trailing
+      // data is rejected exactly as in decryptFile.
+      var remaining = header.plaintextLength +
+          header.chunkCount *
+              (BitlockFormat.nonceLength + BitlockFormat.tagLength);
+      while (remaining > 0) {
+        final step = min(remaining, 64 * 1024);
+        final block = await _readExact(input, step);
+        await output.writeFrom(block);
+        remaining -= step;
+      }
+      if ((await input.read(1)).isNotEmpty) {
+        throw const BitlockIntegrityException(
+            'Invalid or unauthenticated BitLock data');
+      }
+    } finally {
+      metadataPlaintext.fillRange(0, metadataPlaintext.length, 0);
+    }
+    await output.flush();
+    await output.close();
+    output = null;
+    await input.close();
+    inputOpen = false;
+    await File(partPath).rename(outputPath);
+    ownsPart = false;
+    return metadata;
+  } catch (error) {
+    if (output != null) {
+      try {
+        await output.close();
+      } on Object {
+        /* Continue cleanup after close errors. */
+      }
+    }
+    if (inputOpen) {
+      try {
+        await input.close();
+      } on Object {
+        /* Continue cleanup after close errors. */
+      }
+    }
+    final part = File(partPath);
+    if (ownsPart) {
+      try {
+        if (await part.exists()) await part.delete();
+      } on Object {
+        /* Preserve the original failure. */
+      }
+    }
+    if (error is ArgumentError && !outputStarted) {
+      // A caller error (oversized metadata), reported before any
+      // output existed; not an integrity failure.
+      rethrow;
+    }
+    final integrityError = _asIntegrityError(error);
+    if (integrityError != null) {
+      if (integrityObserver != null) {
+        try {
+          await integrityObserver.onIntegrityFailure();
+        } on Object {
+          /* Preserve the generic integrity failure. */
+        }
+      }
+      throw integrityError;
+    }
+    rethrow;
+  } finally {
+    final dataKey = dek;
+    if (dataKey != null) dataKey.fillRange(0, dataKey.length, 0);
+  }
+}
+
 int _metadataRecordLength(RandomAccessFile input, BitlockHeader header) {
   final length = input.lengthSync() - input.positionSync() - header.plaintextLength -
       header.chunkCount * (BitlockFormat.nonceLength + BitlockFormat.tagLength);
