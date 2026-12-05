@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BitLock share</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center;
+    justify-content: center; padding: 24px;
+    background: #0b0e14; color: #f2f5f9;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { width: 100%; max-width: 520px; }
+  .brand { font-size: 15px; letter-spacing: .18em; text-transform: uppercase;
+    color: #ffb454; font-weight: 700; margin-bottom: 8px; }
+  h1 { font-size: 28px; margin: 0 0 12px; line-height: 1.2; }
+  p { color: #c3cad4; line-height: 1.55; margin: 0 0 16px; }
+  .code-box {
+    background: #141a24; border: 1px solid #2a3444; border-radius: 12px;
+    padding: 16px; margin-bottom: 16px;
+  }
+  .code-label { font-size: 12px; letter-spacing: .12em; text-transform: uppercase;
+    color: #8b96a5; margin-bottom: 8px; }
+  .code {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 17px; word-break: break-all; color: #ffffff; margin-bottom: 12px;
+  }
+  button, .open-btn {
+    display: inline-block; border: 0; border-radius: 10px; cursor: pointer;
+    font-size: 15px; font-weight: 600; padding: 12px 18px; text-decoration: none;
+  }
+  .open-btn { background: #ffb454; color: #161006; width: 100%;
+    text-align: center; margin-bottom: 12px; }
+  .copy-btn { background: #232c3b; color: #f2f5f9; }
+  .steps { margin: 0 0 16px; padding-left: 20px; color: #c3cad4; line-height: 1.6; }
+  .privacy { font-size: 13px; color: #8b96a5; }
+  .hidden { display: none; }
+  a { color: #ffb454; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">BitLock</div>
+  <h1>Someone shared an encrypted file with you</h1>
+  <p>The file itself stays encrypted until BitLock opens it on your
+     device. This page only shows you the share code — nothing here
+     can read the file.</p>
+
+  <div id="with-code">
+    <div class="code-box">
+      <div class="code-label">Share code</div>
+      <div class="code" id="code"></div>
+      <button class="copy-btn" id="copy" type="button">Copy code</button>
+    </div>
+    <a class="open-btn" id="open" href="#">Open in BitLock</a>
+    <ol class="steps">
+      <li>Tap <strong>Open in BitLock</strong> — the app opens on its
+          Received tab with the code filled in.</li>
+      <li>No app yet, or the button does nothing? Install BitLock,
+          open <strong>Received</strong>, and paste the code above.</li>
+      <li>If the sender set a passcode, BitLock asks for it — the
+          sender shares it separately.</li>
+    </ol>
+  </div>
+
+  <div id="without-code" class="hidden">
+    <p><strong>This link is incomplete.</strong> The share code is
+       the part after the <code>#</code> in the full link, and it is
+       missing here. Ask the sender to send the whole link again —
+       or just the code, which you can paste in BitLock →
+       Received.</p>
+  </div>
+
+  <p>Don't have BitLock? Get it from the
+     <a href="https://github.com/SUJITHCHALLA12/BitLock/releases">BitLock
+     releases page</a>.</p>
+  <p class="privacy">Privacy: the code after the <code>#</code> is
+     read only by this page, on your device. Browsers never send
+     that part of a link to the server hosting the page, and this
+     page makes no network calls of its own.</p>
+</main>
+<script>
+  (function () {
+    var code = window.location.hash.replace(/^#/, "").trim();
+    var withCode = document.getElementById("with-code");
+    var withoutCode = document.getElementById("without-code");
+    if (!code) {
+      withCode.classList.add("hidden");
+      withoutCode.classList.remove("hidden");
+      return;
+    }
+    document.getElementById("code").textContent = code;
+    document.getElementById("open").href = "bitlock://share/" + code;
+    document.getElementById("copy").addEventListener("click", function () {
+      var btn = this;
+      var done = function () { btn.textContent = "Copied"; };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(done, done);
+      } else {
+        var range = document.createRange();
+        range.selectNodeContents(document.getElementById("code"));
+        var sel = window.getSelection();
+        sel.removeAllRanges(); sel.addRange(range);
+        try { document.execCommand("copy"); } catch (e) {}
+        done();
+      }
+    });
+  })();
+</script>
+</body>
+</html>

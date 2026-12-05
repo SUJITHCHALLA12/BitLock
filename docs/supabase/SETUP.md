@@ -113,6 +113,68 @@ flutter run \
    **Received → Fetch with share code** downloads the package,
    and the normal redeem flow opens it.
 
+## How sharing works (plain language)
+
+Sharing has three ways to reach the recipient. In every one of
+them the file travels as the same encrypted BitLock package —
+nothing anywhere in this section ever moves plaintext.
+
+**The sender** opens a vault file → **Share** and picks the
+permission, expiry, and an optional passcode. BitLock creates the
+encrypted package and then offers three hand-offs:
+
+1. **The share message** (always available): an https link plus
+   the share code as plain text plus one instruction line. Send
+   it in any app — the link is tappable because it is https (the
+   old `bitlock://` link alone arrived as dead text in messaging
+   apps, which is why this changed). The code rides in the link's
+   `#` fragment: browsers never send that part to the hosting
+   server, and the landing page reads it only on the recipient's
+   device. The link is the *key*, not the file — the recipient
+   still needs the package itself, via way 2 or way 3. When no
+   passcode is set, the code **is** the key: treat the message
+   like a secret. With a passcode, the code is only a locator and
+   the passcode (shared separately) is what opens the package.
+2. **Send the file itself**: "Share file via…" attaches the
+   encrypted package to WhatsApp/Telegram/etc. as a document.
+   The recipient taps it, chooses BitLock, and lands on the
+   Received tab with the package already selected — they enter
+   the code or passcode and tap Redeem.
+3. **Upload for recipient** (cloud relay, this document's
+   layer): the encrypted package is uploaded to the `ciphertext`
+   bucket under the name `share/<sha256-of-the-credential>`, with
+   one index row recording the opaque object id, the size, the
+   expiry, and the credential's SHA-256 hash — never the
+   credential. The sender gets a share code
+   (`<object-id>.<credential>`). For a share *without* a
+   passcode the credential in the code is the share token, so
+   the code both fetches and opens the package. For a passcode
+   share the app generates a separate random download token, so
+   a low-entropy passcode hash is never the cloud capability:
+   the code only fetches, the passcode still opens.
+
+**The recipient** either opens the package attachment with
+BitLock, pastes the link or code on the Received tab, or — for
+an uploaded share — pastes the share code under "Fetch with a
+share code". Fetching asks the `fetch_share_object` RPC with the
+object id and the credential's SHA-256; the RPC returns only the
+storage path and size, and only when the share is unrevoked and
+unexpired. The package downloads (still encrypted), and the
+normal on-device redeem flow opens it: the credential must
+authenticate the package's own encryption before anything is
+imported into the recipient's vault.
+
+**What the server sees**: ciphertext bytes, opaque ids, sizes,
+timestamps, and SHA-256 hashes of credentials. Never a file, a
+file name, a password, a passcode, or a key.
+
+**Expiry and revocation**: a share's expiry is mirrored onto its
+cloud row, and the fetch RPC stops handing out expired shares.
+Revoking a share on the owner's device also marks the cloud row
+revoked and deletes the stored object — but a package the
+recipient already downloaded or received as a file behaves like
+any sent file: it cannot be recalled (DECISIONS #15).
+
 ## What is NOT backed up
 
 Deliberately local-only, and never uploaded:
