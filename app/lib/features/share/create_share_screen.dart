@@ -75,6 +75,11 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
   bool _showPasscode = false;
   bool _busy = false;
   String? _createdLink;
+
+  /// Whether the created share is passcode-protected; shapes the
+  /// share message (the recipient is told the passcode travels
+  /// separately).
+  bool _createdWithPasscode = false;
   String? _errorText;
   bool _uploading = false;
   String? _cloudCode;
@@ -134,6 +139,7 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
         _errorText = 'Share could not be created.';
       } else {
         _createdLink = link;
+        _createdWithPasscode = draft.hasPasscode;
       }
     });
   }
@@ -169,7 +175,12 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
       return;
     }
     await Clipboard.setData(
-      ClipboardData(text: ShareLinks.shareMessage(value)),
+      ClipboardData(
+        text: ShareLinks.shareMessage(
+          value,
+          passcodeProtected: _createdWithPasscode,
+        ),
+      ),
     );
     if (!mounted) {
       return;
@@ -447,7 +458,10 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                     const SizedBox(height: 12),
                     if (_createdValue != null) ...<Widget>[
                       SelectableText(
-                        ShareLinks.shareMessage(_createdValue!),
+                        ShareLinks.shareMessage(
+                          _createdValue!,
+                          passcodeProtected: _createdWithPasscode,
+                        ),
                       ),
                     ] else
                       Text(link),

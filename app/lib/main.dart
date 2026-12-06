@@ -67,7 +67,8 @@ class BitLockApp extends StatefulWidget {
   State<BitLockApp> createState() => _BitLockAppState();
 }
 
-class _BitLockAppState extends State<BitLockApp> {
+class _BitLockAppState extends State<BitLockApp>
+    with WidgetsBindingObserver {
   VaultStore? _store;
   SettingsStore? _settingsStore;
   ShareStore? _shareStore;
@@ -75,6 +76,13 @@ class _BitLockAppState extends State<BitLockApp> {
   ShareCreation? _pendingUploadCreation;
   ShareDraft? _pendingUploadDraft;
   BitLockSettingsData _settings = const BitLockSettingsData();
+
+  /// Auto-lock request counter handed to the shell; incremented
+  /// when the auto-lock delay elapses in the background.
+  int _lockRequest = 0;
+
+  /// When the app last went to the background, for auto-lock.
+  DateTime? _pausedAt;
   final DeepLinkService _deepLinks = const DeepLinkService();
   final IncomingFileService _incomingFiles = const IncomingFileService();
   final GlobalKey<ScaffoldMessengerState> _messengerKey =
@@ -90,6 +98,7 @@ class _BitLockAppState extends State<BitLockApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _deepLinks.setLinkHandler(_onShareLink);
     unawaited(
       _deepLinks.initialLink().then((String? link) {
@@ -109,6 +118,57 @@ class _BitLockAppState extends State<BitLockApp> {
       }),
     );
     _initStore();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Auto-lock (Settings → "Auto-lock after"): the setting was
+  /// previously stored but never acted on. When the app goes to
+  /// the background, the elapsed time starts counting; on return,
+  /// if it meets the configured delay the vault locks through the
+  /// shell's lock request. "Immediately" (0) locks as soon as the
+  /// app leaves the foreground.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final store = _store;
+    if (store == null || !store.isUnlocked) {
+      _pausedAt = null;
+      return;
+    }
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+        _pausedAt = DateTime.now();
+        if (_settings.autoLockMinutes <= 0) {
+          _requestAutoLock();
+        }
+      case AppLifecycleState.resumed:
+        final pausedAt = _pausedAt;
+        _pausedAt = null;
+        if (pausedAt != null &&
+            _settings.autoLockMinutes > 0 &&
+            DateTime.now().difference(pausedAt).inMinutes >=
+                _settings.autoLockMinutes) {
+          _requestAutoLock();
+        }
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.detached:
+        break;
+    }
+  }
+
+  void _requestAutoLock() {
+    if (!mounted) {
+      _lockRequest += 1;
+      return;
+    }
+    setState(() {
+      _lockRequest += 1;
+    });
   }
 
   void _onShareLink(String link) {
@@ -367,7 +427,13 @@ class _BitLockAppState extends State<BitLockApp> {
       await SharePlus.instance.share(
         ShareParams(
           files: <XFile>[XFile(dest.path)],
-          text: value == null ? null : ShareLinks.shareMessage(value),
+          text: value == null
+              ? null
+              : ShareLinks.shareMessage(
+                  value,
+                  passcodeProtected:
+                      _pendingUploadDraft?.hasPasscode ?? false,
+                ),
           subject: 'BitLock encrypted share package',
         ),
       );
@@ -925,6 +991,7 @@ class _BitLockAppState extends State<BitLockApp> {
         onOpenEntry: store == null ? null : _openEntry,
         onAddFile: store == null ? null : _addFile,
         onLockVault: store == null ? null : _onLockVault,
+        lockRequest: _lockRequest,
         hasVault: _hasVault,
         entries: store == null ? null : _entries,
         shares: store == null ? null : _shares,

@@ -244,6 +244,80 @@ void main() {
     expect(usedPasscode, 'sender-pw');
   });
 
+  testWidgets('received screen prompts for a passcode after a '
+      'credential-only redeem fails', (tester) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReceivedFilesScreen(
+          onRedeem: (_, __) async => RedeemResult.success,
+          onPickSharePackage: () async => null,
+          onRedeemPackage: (_, passcode, __) async {
+            calls += 1;
+            return passcode == 'pw'
+                ? RedeemResult.success
+                : RedeemResult.authFailed;
+          },
+          initialPackagePath: '/tmp/share.bitlock',
+        ),
+      ),
+    );
+    await tester.enterText(
+      find.byType(TextField).first,
+      'bitlock://share/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq',
+    );
+    await tester.tap(find.text('Redeem link'));
+    // Fixed pumps, not pumpAndSettle: the busy spinner animates
+    // for as long as the prompt is open.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(calls, 1);
+    expect(find.text('Passcode required'), findsOneWidget);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'pw',
+    );
+    await tester.tap(find.text('Open share'));
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    expect(find.textContaining('Access granted'), findsOneWidget);
+  });
+
+  testWidgets('an external lock request returns the root to the '
+      'unlock screen', (tester) async {
+    Widget root(int lockRequest) {
+      return MaterialApp(
+        home: BitLockRoot(
+          hasVault: true,
+          backendConfigured: true,
+          entries: const <VaultEntry>[],
+          shares: const <ShareGrant>[],
+          events: const <AuditLogEntry>[],
+          lockRequest: lockRequest,
+        ),
+      );
+    }
+
+    await tester.pumpWidget(root(0));
+    await tester.pump(const Duration(milliseconds: 1700));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'pw');
+    await tester.tap(find.text('Unlock'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationBar), findsOneWidget);
+    await tester.pumpWidget(root(1));
+    await tester.pump();
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.text('Unlock'), findsOneWidget);
+  });
+
   testWidgets('received screen shows the fetch section only until a '
       'package is chosen', (tester) async {
     tester.view.physicalSize = const Size(1200, 2600);
