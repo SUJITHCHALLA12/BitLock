@@ -173,6 +173,112 @@ void main() {
     expect(redeemCalled, isFalse);
   });
 
+  testWidgets('received screen clears the link error as the user edits',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReceivedFilesScreen(
+          onRedeem: (_, __) async => RedeemResult.success,
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField).first, 'not a link');
+    await tester.tap(find.text('Redeem link'));
+    await tester.pump();
+    expect(
+      find.text('This does not look like a BitLock share link.'),
+      findsOneWidget,
+    );
+    await tester.enterText(
+      find.byType(TextField).first,
+      'bitlock://share/abc123',
+    );
+    await tester.pump();
+    expect(
+      find.text('This does not look like a BitLock share link.'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('received screen asks for the passcode when the link '
+      'is a passcode share locator', (tester) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    String? usedPasscode;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReceivedFilesScreen(
+          onRedeem: (_, __) async => RedeemResult.success,
+          onPickSharePackage: () async => null,
+          onRedeemPackage: (_, passcode, __) async {
+            usedPasscode = passcode;
+            return RedeemResult.success;
+          },
+          initialPackagePath: '/tmp/share.bitlock',
+        ),
+      ),
+    );
+    await tester.enterText(
+      find.byType(TextField).first,
+      'bitlock://share/0123456789abcdef0123456789abcdef',
+    );
+    await tester.tap(find.text('Redeem link'));
+    await tester.pumpAndSettle();
+    expect(find.text('Passcode required'), findsOneWidget);
+    expect(usedPasscode, isNull);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'sender-pw',
+    );
+    await tester.tap(find.text('Open share'));
+    await tester.pumpAndSettle();
+    expect(usedPasscode, 'sender-pw');
+  });
+
+  testWidgets('received screen shows the fetch section only until a '
+      'package is chosen', (tester) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReceivedFilesScreen(
+          onRedeem: (_, __) async => RedeemResult.success,
+          onPickSharePackage: () async => null,
+          onRedeemPackage: (_, __, ___) async => RedeemResult.success,
+          onFetchCloudShare: (_) async => null,
+        ),
+      ),
+    );
+    expect(find.text('Or fetch with a share code'), findsOneWidget);
+    expect(find.text('Fetch package'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReceivedFilesScreen(
+          onRedeem: (_, __) async => RedeemResult.success,
+          onPickSharePackage: () async => null,
+          onRedeemPackage: (_, __, ___) async => RedeemResult.success,
+          onFetchCloudShare: (_) async => null,
+          initialPackagePath: '/tmp/share.bitlock',
+        ),
+      ),
+    );
+    expect(find.text('Share package chosen'), findsOneWidget);
+    expect(find.text('Or fetch with a share code'), findsNothing);
+    expect(find.text('Fetch package'), findsNothing);
+  });
+
   testWidgets('settings toggle reports the change through onChanged',
       (tester) async {
     tester.view.physicalSize = const Size(1200, 2600);

@@ -418,11 +418,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       SwitchListTile(
         secondary: const Icon(Icons.cloud_outlined),
         title: const Text('Cloud backup & share relay'),
-        subtitle: const Text(
-          'Zero-knowledge: only encrypted containers ever leave '
-          'this device — never your password, keys, file names, or '
-          'contents. Backups are tied to this install.',
-        ),
         value: _data.cloudEnabled,
         onChanged: (bool value) {
           _update(_data.copyWith(cloudEnabled: value));
@@ -440,9 +435,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ListTile(
           leading: const Icon(Icons.cloud_upload_outlined),
           title: const Text('Back up now'),
-          subtitle: const Text(
-            'Uploads the vault\u2019s encrypted containers as-is.',
-          ),
           trailing: _cloudBusy == 'backup'
               ? const SizedBox(
                   height: 20,
@@ -457,7 +449,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ListTile(
           leading: const Icon(Icons.cloud_done_outlined),
           title: const Text('View backups'),
-          subtitle: const Text('Opaque id, size, and date only.'),
           trailing: _cloudBusyTrailing('list'),
           onTap: _cloudBusy == null && widget.onCloudListBackups != null
               ? _showCloudBackups
@@ -466,10 +457,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ListTile(
           leading: const Icon(Icons.cloud_download_outlined),
           title: const Text('Restore from backup'),
-          subtitle: const Text(
-            'Replaces this device\u2019s vault with the backup. '
-            'The current vault is kept on-device.',
-          ),
           trailing: _cloudBusyTrailing('restore'),
           onTap: _cloudBusy == null && widget.onCloudRestore != null
               ? _runCloudRestore
@@ -546,9 +533,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SwitchListTile(
             secondary: const Icon(Icons.fingerprint),
             title: const Text('Biometric unlock'),
-            subtitle: const Text(
-              'Offer device biometrics to release the vault key.',
-            ),
             value: _data.biometricUnlock,
             onChanged: (bool value) {
               _update(_data.copyWith(biometricUnlock: value));
@@ -559,10 +543,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SwitchListTile(
             secondary: const Icon(Icons.notifications_outlined),
             title: const Text('Notifications'),
-            subtitle: const Text(
-              'Status notifications. File names and contents are '
-              'never shown in notifications.',
-            ),
             value: _data.notificationsEnabled,
             onChanged: (bool value) {
               _update(_data.copyWith(notificationsEnabled: value));
@@ -586,10 +566,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.cleaning_services_outlined),
             title: const Text('Clear temporary files'),
-            subtitle: const Text(
-              'Removes decrypted temporary files left by viewing. '
-              'Vault ciphertext is not touched.',
-            ),
             trailing: _clearing
                 ? const SizedBox(
                     height: 20,
