@@ -45,15 +45,23 @@ abstract final class ShareLinks {
   /// The message a sender pastes or sends for a share whose
   /// carried value is [value]: the tappable https link, the plain
   /// code, and the instruction lines (including the direct-file
-  /// path, for when the package itself is attached).
-  static String shareMessage(String value) {
+  /// path, for when the package itself is attached). For a
+  /// passcode share ([passcodeProtected]) the message also says
+  /// the passcode travels separately — without that line the
+  /// recipient reasonably expects the code alone to open the
+  /// package, and it cannot.
+  static String shareMessage(String value, {bool passcodeProtected = false}) {
+    final String passcodeLine = passcodeProtected
+        ? '\nThis share is protected by a passcode — I will send '
+            'it to you separately.'
+        : '';
     return 'I shared a file with you through BitLock (it stays '
         'encrypted end to end).\n'
         'Link: ${webLink(value)}\n'
         'Code: $value\n'
         'Open BitLock → Received → enter the code, or tap the '
         'link. If I attached the .bitlock file itself, just open '
-        'it with BitLock.';
+        'it with BitLock.$passcodeLine';
   }
 
   /// The message for a cloud share code: the recipient fetches the

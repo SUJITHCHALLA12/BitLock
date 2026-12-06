@@ -69,6 +69,7 @@ class BitLockRoot extends StatefulWidget {
     this.onCopyShareLink,
     this.onPickSharePackage,
     this.onRedeemPackage,
+    this.lockRequest = 0,
     this.cloudConfigured = false,
     this.onCloudConnect,
     this.onCloudBackUp,
@@ -99,6 +100,13 @@ class BitLockRoot extends StatefulWidget {
   /// Notified when the user locks the vault, so the wiring layer can
   /// drop session state (keys, cached entries) at the same moment.
   final VoidCallback? onLockVault;
+
+  /// External lock request counter (auto-lock): when this value
+  /// changes while the shell is showing, the root locks exactly as
+  /// if the user tapped Lock. The wiring layer increments it; the
+  /// counter shape (rather than a boolean) makes repeated requests
+  /// distinguishable.
+  final int lockRequest;
 
   /// Whether a vault already exists on this device (returning user).
   final bool hasVault;
@@ -219,6 +227,12 @@ class _BitLockRootState extends State<BitLockRoot> {
     if (widget.hasVault != oldWidget.hasVault &&
         (_stage == _RootStage.splash || _stage == _RootStage.onboarding)) {
       _hasVault = widget.hasVault;
+    }
+    // Auto-lock: an external lock request while the shell is
+    // showing locks exactly like the Lock action.
+    if (widget.lockRequest != oldWidget.lockRequest &&
+        _stage == _RootStage.shell) {
+      _lock();
     }
   }
 

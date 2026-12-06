@@ -299,12 +299,31 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
       _formatError = null;
       _result = null;
     });
-    final String? passcodeOrNull = passcode.isEmpty ? null : passcode;
-    final RedeemResult result = redeemPackage != null
-        ? await redeemPackage(link, passcodeOrNull, packagePath!)
-        : await widget.onRedeem(link, passcodeOrNull);
+    String? passcodeOrNull = passcode.isEmpty ? null : passcode;
+    Future<RedeemResult> attempt() => redeemPackage != null
+        ? redeemPackage(link, passcodeOrNull, packagePath!)
+        : widget.onRedeem(link, passcodeOrNull);
+    RedeemResult result = await attempt();
     if (!mounted) {
       return;
+    }
+    if (result == RedeemResult.authFailed && passcodeOrNull == null) {
+      // The credential alone did not open the package — for a
+      // passcode share fetched from the cloud, the code only
+      // downloads the package and the passcode still gates it.
+      // Ask for the passcode and try once more with it.
+      final String? entered = await _askPasscode();
+      if (!mounted) {
+        return;
+      }
+      if (entered != null && entered.isNotEmpty) {
+        _passcodeController.text = entered;
+        passcodeOrNull = entered;
+        result = await attempt();
+        if (!mounted) {
+          return;
+        }
+      }
     }
     setState(() {
       _busy = false;

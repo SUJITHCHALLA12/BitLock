@@ -26,6 +26,19 @@ void main() {
       expect(message, contains('.bitlock file itself'));
     });
 
+    test('passcode-protected message says the passcode travels '
+        'separately', () {
+      final message = ShareLinks.shareMessage(
+        'tok123',
+        passcodeProtected: true,
+      );
+      expect(message, contains('protected by a passcode'));
+      expect(
+        ShareLinks.shareMessage('tok123'),
+        isNot(contains('passcode')),
+      );
+    });
+
     test('cloud share message carries the code and fetch steps', () {
       final message = ShareLinks.cloudShareMessage('abc.def');
       expect(message, contains('Share code: abc.def'));
