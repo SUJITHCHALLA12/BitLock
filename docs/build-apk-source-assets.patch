@@ -1,0 +1,138 @@
+# Workflow change for the release source archives — APPLY BY HAND.
+#
+# The GitHub connector cannot edit .github/workflows (it returns
+# 403), so this change is prepared as a patch instead of being
+# pushed. Apply it one of two ways:
+#
+#   1. In the GitHub web editor (recommended): open
+#      .github/workflows/build-apk.yml and make the edits described
+#      under "WEB EDITOR STEPS" below, then commit to main.
+#      Committing the workflow triggers a build (the workflow
+#      watches its own path), and that build applies the fix to the
+#      live release by itself — see "ONE-TIME CLEANUP" below.
+#   2. Locally: git apply docs/build-apk-source-assets.patch
+#      (run from the repository root; generated against
+#      .github/workflows/build-apk.yml at commit 9c6286b — if the
+#      workflow has changed since, apply the same edits by hand),
+#      then commit and push.
+#
+# -------------------------------------------------------------------
+# THE PROBLEM (diagnosed 2026-12-06)
+#
+# The `latest` release was created on 2026-10-10, and its tag still
+# points at that day's scaffold commit 196e2b4 ("android: update
+# Kotlin plugin to Flutter minimum", 2026-10-10T01:46:53Z — the
+# same timestamp as the release's creation). The publish step
+# (ncipollo/release-action@v1, allowUpdates + replacesArtifacts)
+# replaces the APK on every build but never moves the tag, and
+# GitHub's release-update API does not move an existing tag either.
+# GitHub generates the automatic "Source code (zip)" /
+# "Source code (tar.gz)" downloads from the TAG, so they have been
+# frozen at the October scaffold ever since: the downloaded archive
+# holds 141 files, app/lib/features/share/ contains only a
+# .gitkeep, and there is no app/lib/app/share_link.dart — while
+# bitlock.apk in the same release is 0.2.1, uploaded 2026-12-05 and
+# built from code head ee1aecd.
+#
+# -------------------------------------------------------------------
+# THE FIX (three edits, all in .github/workflows/build-apk.yml)
+#
+# 1. New step "Prepare source asset": git archive of HEAD — the
+#    exact tree the APK in the same run was built from — written
+#    to bitlock-source.zip (the Fury furyai-source.zip /
+#    Campus Connect campus-connect-source.zip pattern).
+# 2. New step "Move latest tag to this build": force-updates the
+#    `latest` tag ref to the built commit before publishing, so
+#    GitHub's own automatic source archives also match the APK.
+#    This is the part that fixes what a visitor actually sees:
+#    the named zip alone would leave the automatic zip/tar.gz
+#    stale, because GitHub always renders them from the tag.
+# 3. The Publish step uploads bitlock-source.zip alongside
+#    bitlock.apk, and the release body is corrected (it still
+#    claimed "debug-signed"; releases have used the project's
+#    release keystore since 2026-12-05) and now documents both
+#    assets.
+#
+# -------------------------------------------------------------------
+# WEB EDITOR STEPS
+#
+# In .github/workflows/build-apk.yml:
+#
+# (a) Find the "Rename APK" step. AFTER it (and after the blank
+#     line that follows it), insert the two new steps exactly as
+#     they appear as added lines in the diff below ("Prepare
+#     source asset" and "Move latest tag to this build").
+# (b) In the "Publish to Releases" step, replace the one-line
+#     `body:` with the multi-line body in the diff, and replace
+#     the `artifacts:` line so it lists both files:
+#       artifacts: "app/build/app/outputs/flutter-apk/bitlock.apk,${{ github.workspace }}/bitlock-source.zip"
+# (c) Commit directly to main.
+#
+# -------------------------------------------------------------------
+# ONE-TIME CLEANUP
+#
+# None beyond the rebuild the commit itself triggers. The
+# workflow runs on changes to its own path, so the first build
+# after this lands rebuilds the APK from the then-current main,
+# archives bitlock-source.zip from that same commit, moves the
+# `latest` tag onto it, and republishes — APK, named source zip
+# and GitHub's automatic archives all end up describing one tree.
+# (The app code in that rebuild is identical to 0.2.1's; only
+# docs have changed since ee1aecd.)
+#
+# Verify afterwards:
+#   - The release lists bitlock.apk AND bitlock-source.zip.
+#   - The `latest` tag points at the build's commit (the commit
+#     shown on the release page).
+#   - Download "Source code (zip)" and confirm it contains
+#     app/lib/app/share_link.dart.
+#   - If the tag-push step ever fails (e.g. tag protection is
+#     enabled later), the named bitlock-source.zip still
+#     guarantees a matching source asset; only the automatic
+#     archives would lag.
+#
+# -------------------------------------------------------------------
+diff --git a/.github/workflows/build-apk.yml b/.github/workflows/build-apk.yml
+--- a/.github/workflows/build-apk.yml
++++ b/.github/workflows/build-apk.yml
+@@ -67,13 +67,38 @@
+       - name: Rename APK
+         run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/bitlock.apk
+ 
++      # Source asset (same pattern as Fury / Campus Connect): archive
++      # the exact tree this APK was built from, so the release carries
++      # a source zip that provably matches the binary.
++      - name: Prepare source asset
++        working-directory: ${{ github.workspace }}
++        run: git archive --format=zip -o "${{ github.workspace }}/bitlock-source.zip" HEAD
++
++      # Move the `latest` tag onto the built commit. The release action
++      # below replaces artifacts but never moves an existing tag, and
++      # GitHub generates its automatic "Source code (zip / tar.gz)"
++      # downloads from the tag -- without this step they stay frozen at
++      # the commit where the release was first created (observed
++      # 2026-12-06: tag still on the 2026-10-10 scaffold commit 196e2b4
++      # while the APK was already 0.2.1).
++      - name: Move latest tag to this build
++        working-directory: ${{ github.workspace }}
++        run: |
++          git tag -f latest "$GITHUB_SHA"
++          git push -f origin "refs/tags/latest"
++
+       - name: Publish to Releases
+         uses: ncipollo/release-action@v1
+         with:
+           tag: latest
+           name: Latest APK build
+-          body: Automated release build of the BitLock Android app (debug-signed, for personal test installs — not for Play Store distribution).
++          body: |
++            Automated release build of the BitLock Android app, signed with the project's release keystore (in-place updates supported -- not a debug build).
++
++            Assets:
++            - bitlock.apk -- the app.
++            - bitlock-source.zip -- the exact source tree this APK was built from (a git archive of the built commit). GitHub's automatic "Source code" downloads below are generated from the same commit, because the `latest` tag is moved onto the built commit on every build.
+           allowUpdates: true
+           replacesArtifacts: true
+           makeLatest: true
+-          artifacts: "app/build/app/outputs/flutter-apk/bitlock.apk"
++          artifacts: "app/build/app/outputs/flutter-apk/bitlock.apk,${{ github.workspace }}/bitlock-source.zip"
