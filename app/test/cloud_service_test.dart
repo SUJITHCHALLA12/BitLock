@@ -336,6 +336,68 @@ void main() {
     });
   });
 
+  group('connect', () {
+    test('signs in anonymously and reports the account id', () async {
+      final root = Directory('${temp.path}/connect-a');
+      final result = await serviceFor(root).connect();
+      expect(result.state, CloudConnectionState.connected);
+      expect(result.isConnected, isTrue);
+      expect(
+        result.userId,
+        '00000000-0000-4000-8000-000000000001',
+      );
+      expect(result.message, isNull);
+      expect(fake.signupCount, 1);
+    });
+
+    test('a second connect reuses the session, no second sign-up',
+        () async {
+      final root = Directory('${temp.path}/connect-b');
+      final service = serviceFor(root);
+      await service.connect();
+      final again = await service.connect();
+      expect(again.isConnected, isTrue);
+      expect(fake.signupCount, 1);
+      expect(fake.refreshCount, 0);
+    });
+
+    test('an expired stored session is refreshed by connect',
+        () async {
+      final root = Directory('${temp.path}/connect-c');
+      final service = serviceFor(root);
+      await service.connect();
+      clock = clock.add(const Duration(hours: 2));
+      final result = await service.connect();
+      expect(result.isConnected, isTrue);
+      expect(fake.signupCount, 1);
+      expect(fake.refreshCount, 1);
+    });
+
+    test('unconfigured build reports notConfigured, sends nothing',
+        () async {
+      final root = Directory('${temp.path}/connect-d');
+      final service = serviceFor(
+        root,
+        config: const CloudConfig(url: '', anonKey: ''),
+      );
+      final result = await service.connect();
+      expect(result.state, CloudConnectionState.notConfigured);
+      expect(result.isConnected, isFalse);
+      expect(fake.requests, isEmpty);
+    });
+
+    test('offline transport reports failed with the real reason',
+        () async {
+      final root = Directory('${temp.path}/connect-e');
+      fake.offline = true;
+      final result = await serviceFor(root).connect();
+      expect(result.state, CloudConnectionState.failed);
+      expect(result.isConnected, isFalse);
+      expect(result.message, contains('could not be reached'));
+      expect(result.userId, isNull);
+    });
+  });
+
   group('anonymous session', () {
     test('signs in once and reuses the persisted session', () async {
       final root = await makeVaultRoot('a', password: 'vault password');

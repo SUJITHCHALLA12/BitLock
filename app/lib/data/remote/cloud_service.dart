@@ -47,6 +47,52 @@ class CloudBackupResult {
   final int totalBytes;
 }
 
+/// Whether an explicit connection attempt ([CloudService.connect])
+/// established this install's cloud session.
+enum CloudConnectionState {
+  /// The build carries no cloud configuration.
+  notConfigured,
+
+  /// A session exists: the project answered and this install is
+  /// signed in (fresh sign-in or a refreshed stored session).
+  connected,
+
+  /// The attempt failed; [CloudConnectResult.message] carries the
+  /// reason in the same secret-free wording cloud actions use.
+  failed,
+}
+
+/// The outcome of [CloudService.connect]: the connection status
+/// the Settings → Cloud section renders, so "cloud is on" is a
+/// claim the screen has actually checked (DECISIONS #18).
+class CloudConnectResult {
+  const CloudConnectResult._(this.state, {this.userId, this.message});
+
+  /// The build has no cloud configuration.
+  const CloudConnectResult.notConfigured()
+      : this._(CloudConnectionState.notConfigured);
+
+  /// The session is established for anonymous account [userId].
+  const CloudConnectResult.connected(String userId)
+      : this._(CloudConnectionState.connected, userId: userId);
+
+  /// The attempt failed with the user-facing [message].
+  const CloudConnectResult.failed(String message)
+      : this._(CloudConnectionState.failed, message: message);
+
+  /// Which of the three states the attempt ended in.
+  final CloudConnectionState state;
+
+  /// The anonymous account's user id, when connected.
+  final String? userId;
+
+  /// The failure reason, when failed.
+  final String? message;
+
+  /// Whether cloud actions can reach the server right now.
+  bool get isConnected => state == CloudConnectionState.connected;
+}
+
 /// The outcome of uploading one share package for a recipient.
 class CloudShareUpload {
   /// Creates an upload result.
@@ -155,6 +201,30 @@ class CloudService {
 
   /// Whether this build carries cloud configuration at all.
   bool get isConfigured => client.config.isConfigured;
+
+  /// Establishes this install's anonymous session NOW — signing in
+  /// or refreshing as needed — and reports the outcome, instead of
+  /// leaving sign-in to happen invisibly inside whichever cloud
+  /// action runs first.
+  ///
+  /// Settings calls this the moment the user turns cloud on (and
+  /// when the screen opens with cloud already on), so the status
+  /// it shows is a checked fact: before this existed, "cloud is
+  /// on" only meant a settings flag, and an install could sit
+  /// enabled for weeks without ever reaching the server — the
+  /// owner's project showed zero accounts ever created while the
+  /// app looked configured (phase-4-cloud-fix report).
+  Future<CloudConnectResult> connect() async {
+    if (!isConfigured) {
+      return const CloudConnectResult.notConfigured();
+    }
+    try {
+      final session = await client.ensureSession();
+      return CloudConnectResult.connected(session.userId);
+    } on CloudException catch (e) {
+      return CloudConnectResult.failed(e.message);
+    }
+  }
 
   Directory get _vaultDir => Directory('${root.path}/vault');
 
