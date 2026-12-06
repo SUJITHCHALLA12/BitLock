@@ -67,13 +67,38 @@ jobs:
       - name: Rename APK
         run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/bitlock.apk
 
+      # Source asset (same pattern as Fury / Campus Connect): archive
+      # the exact tree this APK was built from, so the release carries
+      # a source zip that provably matches the binary.
+      - name: Prepare source asset
+        working-directory: ${{ github.workspace }}
+        run: git archive --format=zip -o "${{ github.workspace }}/bitlock-source.zip" HEAD
+
+      # Move the `latest` tag onto the built commit. The release action
+      # below replaces artifacts but never moves an existing tag, and
+      # GitHub generates its automatic "Source code (zip / tar.gz)"
+      # downloads from the tag -- without this step they stay frozen at
+      # the commit where the release was first created (observed
+      # 2026-12-06: tag still on the 2026-10-10 scaffold commit 196e2b4
+      # while the APK was already 0.2.1).
+      - name: Move latest tag to this build
+        working-directory: ${{ github.workspace }}
+        run: |
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin "refs/tags/latest"
+
       - name: Publish to Releases
         uses: ncipollo/release-action@v1
         with:
           tag: latest
           name: Latest APK build
-          body: Automated release build of the BitLock Android app (debug-signed, for personal test installs — not for Play Store distribution).
+          body: |
+            Automated release build of the BitLock Android app, signed with the project's release keystore (in-place updates supported -- not a debug build).
+
+            Assets:
+            - bitlock.apk -- the app.
+            - bitlock-source.zip -- the exact source tree this APK was built from (a git archive of the built commit). GitHub's automatic "Source code" downloads below are generated from the same commit, because the `latest` tag is moved onto the built commit on every build.
           allowUpdates: true
           replacesArtifacts: true
           makeLatest: true
-          artifacts: "app/build/app/outputs/flutter-apk/bitlock.apk"
+          artifacts: "app/build/app/outputs/flutter-apk/bitlock.apk,${{ github.workspace }}/bitlock-source.zip"
