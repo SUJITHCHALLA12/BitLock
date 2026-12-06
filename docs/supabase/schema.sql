@@ -154,9 +154,16 @@ grant execute on function public.fetch_share_object(uuid, text) to authenticated
 -- 4. Storage bucket (private) and its policies.
 -- =====================================================================
 
+-- The upsert is deliberately corrective, not create-if-missing:
+-- a bucket created by hand in the dashboard before this script
+-- first ran (the go-live sequence did exactly that) could exist
+-- with public = true, and `on conflict do nothing` would have
+-- left it public forever. Re-running this file must force the
+-- bucket private. Verified live 2026-12-06: an unauthenticated
+-- GET of an object through the public endpoint is refused.
 insert into storage.buckets (id, name, public)
 values ('ciphertext', 'ciphertext', false)
-on conflict (id) do nothing;
+on conflict (id) do update set public = false;
 
 -- NOTE on file size: uploads are limited by the project's storage
 -- file-size limit (50 MiB per file on the default configuration).

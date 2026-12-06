@@ -45,6 +45,12 @@ ciphertext only, never plaintext or keys.
      Row Level Security,
    - the storage policies (owner folder; share capability names),
    - the `fetch_share_object` RPC that recipients use.
+4. The bucket line is a corrective upsert: if the bucket was
+   created by hand in the dashboard before this script first ran
+   and came out **public**, re-running the script forces it
+   private. Check under **Storage → ciphertext → Settings** that
+   "Public bucket" is off either way — ciphertext must never be
+   world-readable, even though it is useless without the keys.
 
 ## 4. Check the storage file-size limit
 
@@ -101,14 +107,26 @@ flutter run \
 2. Open **Settings → Cloud backup**: it should show the cloud as
    configured (builds without steps 5–6 show "not configured"
    here — that is the honest state, not an error).
-3. Turn **Cloud backup & share relay** on, tap **Back up now**.
-4. In the dashboard, **Table Editor → ciphertext_objects** should
+3. Turn **Cloud backup & share relay** on. The **Cloud
+   connection** line now checks the server immediately: it must
+   reach **Connected** (with this install's anonymous account id)
+   before anything else can work. If it shows an error instead,
+   the error is the diagnosis — "Anonymous sign-in was refused"
+   means step 2 is off; a network reason means the phone cannot
+   reach the project. Fix and tap **Retry**. (Before v0.2.2 the
+   switch alone proved nothing: sign-in waited for the first
+   action and no status existed, so an install could look enabled
+   while never having connected — the owner's project recorded
+   zero accounts ever created under that design.)
+4. Tap **Back up now**. The result message reports the container
+   count, total size, and time.
+5. In the dashboard, **Table Editor → ciphertext_objects** should
    show one `vault` row per container, and **Storage →
    ciphertext** should hold the matching objects under your user
    id's folder. The rows contain only opaque ids, sizes, and
    timestamps — if you ever see a file name or anything readable
    there, that is a bug; report it.
-5. For the share relay: create a share, choose **Upload for
+6. For the share relay: create a share, choose **Upload for
    recipient**, and note the share code. On a second install,
    **Received → Fetch with share code** downloads the package,
    and the normal redeem flow opens it.
