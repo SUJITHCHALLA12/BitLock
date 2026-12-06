@@ -139,6 +139,16 @@ abstract final class ShareLinks {
   /// credential still has to authenticate a package.
   static bool acceptsInput(String raw) => valueFrom(raw) != null;
 
+  /// Whether [value] is a share grant id — the locator a passcode
+  /// share's link carries (32 lowercase hex characters, the shape
+  /// the share store's id generator produces). A grant id is never
+  /// a credential: the passcode is what opens the package, so a
+  /// recipient holding only this value must be asked for the
+  /// passcode. Token credentials are 43-character base64url and
+  /// never match this shape.
+  static bool isGrantLocator(String value) =>
+      RegExp(r'^[0-9a-f]{32}$').hasMatch(value);
+
   /// The shapes a carried value can take: a base64url token, a
   /// hex grant id, or a cloud share code (`<uuid>.<credential>`).
   /// One segment, URL-safe characters only.

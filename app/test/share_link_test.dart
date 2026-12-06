@@ -111,6 +111,23 @@ void main() {
       expect(ShareLinks.acceptsInput('tok123'), isTrue);
       expect(ShareLinks.acceptsInput('not a link'), isFalse);
     });
+
+    test('grant locators are told apart from token credentials', () {
+      // A passcode share's link carries the 32-hex grant id.
+      expect(
+        ShareLinks.isGrantLocator('0123456789abcdef0123456789abcdef'),
+        isTrue,
+      );
+      // A token credential is 43-char base64url — never a locator.
+      expect(
+        ShareLinks.isGrantLocator(
+          'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq',
+        ),
+        isFalse,
+      );
+      expect(ShareLinks.isGrantLocator('tok123'), isFalse);
+      expect(ShareLinks.isGrantLocator(''), isFalse);
+    });
   });
 
   group('container header screening', () {

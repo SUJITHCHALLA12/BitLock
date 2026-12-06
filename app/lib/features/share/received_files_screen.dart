@@ -54,6 +54,12 @@ enum RedeemResult {
 /// handles link-only redemption where a caller supports it;
 /// [onRedeemPackage] redeems an actual package file when
 /// [onPickSharePackage] is also supplied.
+///
+/// Once a package is chosen, the fetch-with-a-share-code section
+/// hides: the screen then asks only for the credential (link/code
+/// or passcode) that opens the chosen package. Field errors clear
+/// as the user edits the field, so an unused method never leaves
+/// a stale error on screen.
 class ReceivedFilesScreen extends StatefulWidget {
   /// Creates the received-files screen.
   const ReceivedFilesScreen({
@@ -189,6 +195,8 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
     setState(() {
       _packagePath = path;
       _formatError = null;
+      _fetchError = null;
+      _fetchNote = null;
     });
   }
 
@@ -230,10 +238,21 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
         _packagePath = fetched.file.path;
         _linkController.text = 'bitlock://share/${fetched.credential}';
         _formatError = null;
-        _fetchNote = 'Package downloaded. Tap Redeem link to open '
-            'it — and type the passcode if the sender set one.';
+        _fetchNote = 'Package downloaded.';
       }
     });
+  }
+
+  /// Asks for the passcode of a passcode-protected share. The
+  /// link of such a share carries only the grant id (a locator),
+  /// so redemption cannot proceed without the passcode — ask for
+  /// it directly instead of letting the attempt fail against the
+  /// package's authentication. Returns null when the user cancels.
+  Future<String?> _askPasscode() {
+    return showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => const _PasscodePrompt(),
+    );
   }
 
   Future<void> _redeem() async {
@@ -258,12 +277,28 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
       });
       return;
     }
+    String passcode = _passcodeController.text;
+    final String? linkValue = ShareLinks.valueFrom(link);
+    if (passcode.isEmpty &&
+        linkValue != null &&
+        ShareLinks.isGrantLocator(linkValue)) {
+      // A passcode share: the link carries only the grant id, so
+      // ask for the passcode before attempting redemption.
+      final String? entered = await _askPasscode();
+      if (!mounted) {
+        return;
+      }
+      if (entered == null || entered.isEmpty) {
+        return;
+      }
+      _passcodeController.text = entered;
+      passcode = entered;
+    }
     setState(() {
       _busy = true;
       _formatError = null;
       _result = null;
     });
-    final String passcode = _passcodeController.text;
     final String? passcodeOrNull = passcode.isEmpty ? null : passcode;
     final RedeemResult result = redeemPackage != null
         ? await redeemPackage(link, passcodeOrNull, packagePath!)
@@ -285,16 +320,7 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: <Widget>[
-          const Text(
-            'Open a file someone shared with you: choose the share '
-            'package file you received (or open the .bitlock '
-            'attachment with BitLock and it lands here), then enter '
-            'its passcode — or paste the share link or code when '
-            'the sender set no passcode. The package is decrypted '
-            'on this device and imported into your vault.',
-          ),
           if (widget.onPickSharePackage != null) ...<Widget>[
-            const SizedBox(height: 16),
             OutlinedButton.icon(
               onPressed: _busy ? null : _pickPackage,
               icon: const Icon(Icons.folder_open_outlined),
@@ -313,20 +339,30 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
                 ),
               ),
           ],
-          if (widget.onFetchCloudShare != null) ...<Widget>[
+          if (_fetchNote != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(
+                _fetchNote!,
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+          if (widget.onFetchCloudShare != null &&
+              _packagePath == null) ...<Widget>[
             const SizedBox(height: 20),
             const SectionHeader(title: 'Or fetch with a share code'),
-            const SizedBox(height: 8),
-            const Text(
-              'If the sender uploaded the package instead of sending '
-              'the file, paste the share code they gave you. Only '
-              'the encrypted package is downloaded.',
-            ),
             const SizedBox(height: 12),
             TextField(
               controller: _codeController,
               autocorrect: false,
               enableSuggestions: false,
+              onChanged: (_) {
+                if (_fetchError != null) {
+                  setState(() {
+                    _fetchError = null;
+                  });
+                }
+              },
               decoration: InputDecoration(
                 labelText: 'Share code',
                 errorText: _fetchError,
@@ -338,20 +374,19 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
               icon: const Icon(Icons.cloud_download_outlined),
               label: Text(_fetching ? 'Fetching…' : 'Fetch package'),
             ),
-            if (_fetchNote != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  _fetchNote!,
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
           ],
           const SizedBox(height: 16),
           TextField(
             controller: _linkController,
             autocorrect: false,
             enableSuggestions: false,
+            onChanged: (_) {
+              if (_formatError != null) {
+                setState(() {
+                  _formatError = null;
+                });
+              }
+            },
             decoration: InputDecoration(
               labelText: 'Share link or code',
               hintText: 'bitlock://share/… or the share code',
@@ -414,6 +449,59 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Passcode prompt for a passcode-protected share. Owns its text
+/// controller so disposal follows the dialog's own lifecycle
+/// (disposing from the caller races the exit animation).
+class _PasscodePrompt extends StatefulWidget {
+  /// Creates the passcode prompt.
+  const _PasscodePrompt();
+
+  @override
+  State<_PasscodePrompt> createState() => _PasscodePromptState();
+}
+
+class _PasscodePromptState extends State<_PasscodePrompt> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Passcode required'),
+      content: TextField(
+        controller: _controller,
+        obscureText: true,
+        autofocus: true,
+        autocorrect: false,
+        enableSuggestions: false,
+        decoration: const InputDecoration(
+          labelText: 'Share passcode',
+        ),
+        onSubmitted: (String value) {
+          Navigator.of(context).pop(value);
+        },
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            Navigator.of(context).pop(_controller.text);
+          },
+          child: const Text('Open share'),
+        ),
+      ],
     );
   }
 }

@@ -263,23 +263,10 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
               fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(height: 4),
-          const Text(
-            'The file is shared as an encrypted package. Opening it '
-            'needs the package file plus the passcode — or the share '
-            'link itself when no passcode is set. Send the package '
-            'file to the recipient, and the passcode or link '
-            'separately.',
-          ),
           const SizedBox(height: 20),
           const SectionHeader(title: 'Permission'),
           _PermissionTile(
             title: 'View only',
-            subtitle: 'The recipient can view the file inside BitLock. '
-                'BitLock provides no download or export action in '
-                'view-only mode, and controlled viewing blocks '
-                'supported capture paths — it cannot stop someone '
-                'photographing the screen.',
             selected: _permission == SharePermission.viewOnly,
             onTap: () {
               setState(() {
@@ -289,9 +276,6 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
           ),
           _PermissionTile(
             title: 'View + export',
-            subtitle: 'The recipient can view the file and export the '
-                'original bytes. Exported copies are no longer '
-                'protected by BitLock.',
             selected: _permission == SharePermission.viewAndExport,
             onTap: () {
               setState(() {
@@ -369,11 +353,6 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
             },
             contentPadding: EdgeInsets.zero,
             title: const Text('One-time access'),
-            subtitle: const Text(
-              'The grant stops working after one successful access, '
-              'checked when the package is opened on a device that '
-              'holds this share\u2019s record.',
-            ),
           ),
           const SizedBox(height: 4),
           Row(
@@ -410,11 +389,6 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
               ),
             ],
           ),
-          if (_oneTime)
-            const Text(
-              'One-time access is on, so the limit is fixed at 1.',
-              style: TextStyle(fontSize: 12),
-            ),
           const SizedBox(height: 16),
           const SectionHeader(title: 'Passcode (optional)'),
           const SizedBox(height: 8),
@@ -425,8 +399,6 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
             enableSuggestions: false,
             decoration: InputDecoration(
               labelText: 'Share passcode',
-              helperText: 'The passcode is not stored in plaintext and is '
-                  'never used as the file-encryption key.',
               suffixIcon: IconButton(
                 icon: Icon(
                   _showPasscode
@@ -477,17 +449,6 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                       SelectableText(
                         ShareLinks.shareMessage(_createdValue!),
                       ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Send this message to the recipient. The '
-                        'link opens a page that shows the code and '
-                        'an "Open in BitLock" button; the code on '
-                        'its own works too — the recipient pastes '
-                        'it in BitLock → Received. When no passcode '
-                        'is set, the code is itself the key: treat '
-                        'the message like a secret.',
-                        style: TextStyle(fontSize: 12),
-                      ),
                     ] else
                       Text(link),
                     const SizedBox(height: 12),
@@ -510,15 +471,6 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                       const SizedBox(height: 16),
                       const Divider(),
                       const SizedBox(height: 8),
-                      const Text(
-                        'The link is the key, not the file: the '
-                        'recipient also needs the encrypted package. '
-                        'Send it as a document attachment — it is '
-                        'still encrypted, and opens only in BitLock '
-                        'with the code or passcode.',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      const SizedBox(height: 12),
                       OutlinedButton.icon(
                         onPressed: _sendingFile ? null : _sendPackageFile,
                         icon: const Icon(Icons.ios_share_outlined),
@@ -541,15 +493,6 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                       const SizedBox(height: 16),
                       const Divider(),
                       const SizedBox(height: 8),
-                      const Text(
-                        'Or upload the encrypted package for the '
-                        'recipient: they fetch it with a share code '
-                        'instead of receiving the package file. The '
-                        'cloud only ever holds the encrypted package '
-                        '— never the file, a password, or a key.',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      const SizedBox(height: 12),
                       if (_uploading) ...<Widget>[
                         const Row(
                           children: <Widget>[
@@ -563,10 +506,7 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                             SizedBox(width: 12),
                             Expanded(
                               child: Text(
-                                'Uploading the encrypted package… '
-                                'the share code appears here when '
-                                'the upload finishes. Until then '
-                                'this share is not fetchable yet.',
+                                'Uploading the encrypted package…',
                                 style: TextStyle(fontSize: 12),
                               ),
                             ),
@@ -594,19 +534,6 @@ class _CreateShareScreenState extends State<CreateShareScreen> {
                           style: const TextStyle(
                             fontWeight: FontWeight.w600,
                           ),
-                        ),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Give the recipient this share code. '
-                          'They open BitLock → Received → "Fetch '
-                          'with a share code" and paste it: the '
-                          'package downloads, still encrypted, and '
-                          'opens on their device. With no passcode '
-                          'set, the code both fetches and opens '
-                          'the package — treat it like the link. '
-                          'With a passcode, the code only fetches; '
-                          'the passcode still opens it.',
-                          style: TextStyle(fontSize: 12),
                         ),
                         const SizedBox(height: 12),
                         Wrap(
@@ -667,16 +594,12 @@ class _PermissionTile extends StatelessWidget {
   /// Creates a permission option tile.
   const _PermissionTile({
     required this.title,
-    required this.subtitle,
     required this.selected,
     required this.onTap,
   });
 
   /// Option title.
   final String title;
-
-  /// Option explanation.
-  final String subtitle;
 
   /// Whether this option is selected.
   final bool selected;
@@ -694,7 +617,6 @@ class _PermissionTile extends StatelessWidget {
           color: selected ? BitLockColors.primaryLight : null,
         ),
         title: Text(title),
-        subtitle: Text(subtitle),
         selected: selected,
       ),
     );
