@@ -70,6 +70,7 @@ class BitLockRoot extends StatefulWidget {
     this.onPickSharePackage,
     this.onRedeemPackage,
     this.cloudConfigured = false,
+    this.onCloudConnect,
     this.onCloudBackUp,
     this.onCloudRestore,
     this.onCloudListBackups,
@@ -186,6 +187,10 @@ class BitLockRoot extends StatefulWidget {
 
   /// Cloud backup listing for the Settings tab.
   final Future<List<CloudObjectInfo>> Function()? onCloudListBackups;
+
+  /// Cloud connection check for the Settings tab; see
+  /// [SettingsScreen.onCloudConnect].
+  final Future<CloudConnectResult> Function()? onCloudConnect;
 
   /// Fetches a share package by cloud share code for the Received
   /// tab; null when the cloud relay is not wired.
@@ -312,6 +317,7 @@ class _BitLockRootState extends State<BitLockRoot> {
           onPickSharePackage: widget.onPickSharePackage,
           onRedeemPackage: widget.onRedeemPackage,
           cloudConfigured: widget.cloudConfigured,
+          onCloudConnect: widget.onCloudConnect,
           onCloudBackUp: widget.onCloudBackUp,
           onCloudRestore: widget.onCloudRestore,
           onCloudListBackups: widget.onCloudListBackups,
@@ -372,6 +378,7 @@ class BitLockShell extends StatefulWidget {
     this.onPickSharePackage,
     this.onRedeemPackage,
     this.cloudConfigured = false,
+    this.onCloudConnect,
     this.onCloudBackUp,
     this.onCloudRestore,
     this.onCloudListBackups,
@@ -467,6 +474,10 @@ class BitLockShell extends StatefulWidget {
 
   /// Cloud backup listing for the Settings tab.
   final Future<List<CloudObjectInfo>> Function()? onCloudListBackups;
+
+  /// Cloud connection check for the Settings tab; see
+  /// [SettingsScreen.onCloudConnect].
+  final Future<CloudConnectResult> Function()? onCloudConnect;
 
   /// Fetches a share package by cloud share code; forwarded to
   /// the Received tab.
@@ -607,6 +618,7 @@ class _BitLockShellState extends State<BitLockShell> {
         onCopyShareLink: widget.onCopyShareLink,
         backendConfigured: widget.backendConfigured,
         cloudConfigured: widget.cloudConfigured,
+        onCloudConnect: widget.onCloudConnect,
         onCloudBackUp: widget.onCloudBackUp,
         onCloudRestore: widget.onCloudRestore,
         onCloudListBackups: widget.onCloudListBackups,
@@ -666,6 +678,7 @@ class _SettingsTab extends StatelessWidget {
     required this.backendConfigured,
     this.onClearTempFiles,
     this.cloudConfigured = false,
+    this.onCloudConnect,
     this.onCloudBackUp,
     this.onCloudRestore,
     this.onCloudListBackups,
@@ -715,6 +728,9 @@ class _SettingsTab extends StatelessWidget {
   /// Cloud backup listing, forwarded to the settings screen.
   final Future<List<CloudObjectInfo>> Function()? onCloudListBackups;
 
+  /// Cloud connection check, forwarded to the settings screen.
+  final Future<CloudConnectResult> Function()? onCloudConnect;
+
   @override
   Widget build(BuildContext context) {
     return Stack(
@@ -725,6 +741,7 @@ class _SettingsTab extends StatelessWidget {
           storageUsedLabel: storageUsedLabel,
           onClearTempFiles: onClearTempFiles ?? () async => 0,
           cloudConfigured: cloudConfigured,
+          onCloudConnect: onCloudConnect,
           onCloudBackUp: onCloudBackUp,
           onCloudRestore: onCloudRestore,
           onCloudListBackups: onCloudListBackups,

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../data/remote/cloud_service.dart';
@@ -73,8 +75,9 @@ class SettingsScreen extends StatefulWidget {
     required this.onClearTempFiles,
     required this.onOpenAuditLog,
     required this.onOpenShareManagement,
-    this.appVersion = '0.2.0',
+    this.appVersion = '0.2.2',
     this.cloudConfigured = false,
+    this.onCloudConnect,
     this.onCloudBackUp,
     this.onCloudRestore,
     this.onCloudListBackups,
@@ -109,6 +112,13 @@ class SettingsScreen extends StatefulWidget {
   /// cloud actions.
   final bool cloudConfigured;
 
+  /// Establishes the cloud session and reports the checked
+  /// connection status. Called when the user turns cloud on and
+  /// when this screen opens with cloud already on, so the status
+  /// line under the switch is a live fact, not the switch's own
+  /// position (DECISIONS #18). Null when not wired (UI preview).
+  final Future<CloudConnectResult> Function()? onCloudConnect;
+
   /// Uploads the vault's encrypted containers as-is and returns a
   /// user-facing result message. Null when cloud actions are not
   /// wired (UI preview).
@@ -130,6 +140,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late BitLockSettingsData _data;
   bool _clearing = false;
   String? _cloudBusy;
+  bool _cloudConnecting = false;
+  CloudConnectResult? _cloudConnectResult;
 
   static const List<int> _autoLockOptions = <int>[0, 1, 5, 15, 30];
 
@@ -137,6 +149,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     _data = widget.initial;
+    // Cloud already on when the screen opens: check the connection
+    // now, so the status line reflects the server, not the switch.
+    if (widget.cloudConfigured && _data.cloudEnabled) {
+      unawaited(_connectCloud());
+    }
+  }
+
+  /// Runs the wired connection check and renders its outcome.
+  Future<void> _connectCloud() async {
+    final connect = widget.onCloudConnect;
+    if (connect == null || _cloudConnecting) {
+      return;
+    }
+    setState(() {
+      _cloudConnecting = true;
+    });
+    final result = await connect();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _cloudConnecting = false;
+      _cloudConnectResult = result;
+    });
   }
 
   void _update(BitLockSettingsData next) {
@@ -313,6 +349,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
         : const Icon(Icons.chevron_right);
   }
 
+  /// The live cloud connection status, rendered from the last
+  /// [CloudService.connect] outcome: connecting, connected (with
+  /// the anonymous account's short id), or the exact failure with
+  /// a retry. Shown only while cloud is on and a check is wired.
+  Widget _cloudStatusTile() {
+    if (_cloudConnecting) {
+      return const ListTile(
+        leading: SizedBox(
+          height: 20,
+          width: 20,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        title: Text('Cloud connection'),
+        subtitle: Text('Connecting…'),
+      );
+    }
+    final result = _cloudConnectResult;
+    if (result == null) {
+      return ListTile(
+        leading: const Icon(Icons.cloud_outlined),
+        title: const Text('Cloud connection'),
+        subtitle: const Text('Not checked yet.'),
+        trailing: TextButton(
+          onPressed: _connectCloud,
+          child: const Text('Check'),
+        ),
+      );
+    }
+    return switch (result.state) {
+      CloudConnectionState.connected => ListTile(
+          leading: const Icon(Icons.check_circle_outline),
+          title: const Text('Cloud connection'),
+          subtitle: Text(
+            'Connected — anonymous account '
+            '${result.userId!.substring(0, 8)}… Backups and share '
+            'uploads can reach the server.',
+          ),
+        ),
+      CloudConnectionState.failed => ListTile(
+          leading: const Icon(Icons.error_outline),
+          title: const Text('Cloud connection'),
+          subtitle: Text(result.message!),
+          trailing: TextButton(
+            onPressed: _connectCloud,
+            child: const Text('Retry'),
+          ),
+        ),
+      CloudConnectionState.notConfigured => const ListTile(
+          leading: Icon(Icons.cloud_off_outlined),
+          title: Text('Cloud connection'),
+          subtitle: Text('Cloud is not configured in this build.'),
+        ),
+    };
+  }
+
   List<Widget> _cloudSection() {
     if (!widget.cloudConfigured) {
       return <Widget>[
@@ -335,8 +426,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
         value: _data.cloudEnabled,
         onChanged: (bool value) {
           _update(_data.copyWith(cloudEnabled: value));
+          if (value) {
+            // Turning cloud on establishes the session right away
+            // and shows the checked result — the switch alone never
+            // proved the server was reachable (DECISIONS #18).
+            unawaited(_connectCloud());
+          }
         },
       ),
+      if (_data.cloudEnabled && widget.onCloudConnect != null)
+        _cloudStatusTile(),
       if (_data.cloudEnabled) ...<Widget>[
         ListTile(
           leading: const Icon(Icons.cloud_upload_outlined),

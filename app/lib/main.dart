@@ -211,6 +211,19 @@ class _BitLockAppState extends State<BitLockApp> {
     return cloud != null && cloud.isConfigured && _settings.cloudEnabled;
   }
 
+  /// Establishes (or refreshes) the cloud session and reports the
+  /// checked outcome for the Settings status line. Runs when the
+  /// user turns cloud on and when Settings opens with cloud on —
+  /// the moments where "cloud is on" must mean "the server was
+  /// reached" (DECISIONS #18).
+  Future<CloudConnectResult> _cloudConnect() async {
+    final cloud = _cloudService;
+    if (cloud == null) {
+      return const CloudConnectResult.notConfigured();
+    }
+    return cloud.connect();
+  }
+
   Future<String> _cloudBackUp() async {
     final cloud = _cloudService;
     if (cloud == null || !cloud.isConfigured) {
@@ -220,10 +233,20 @@ class _BitLockAppState extends State<BitLockApp> {
       return 'Cloud backup is turned off in Settings.';
     }
     try {
+      // Verify (or refresh) the session first, so a backup never
+      // starts on a session nobody has checked.
+      final connect = await cloud.connect();
+      if (!connect.isConnected) {
+        return 'Cloud connection failed: '
+            '${connect.message ?? 'the cloud service did not answer.'}';
+      }
       final result = await cloud.backupVault();
+      final now = DateTime.now().toLocal();
+      final hh = now.hour.toString().padLeft(2, '0');
+      final mm = now.minute.toString().padLeft(2, '0');
       return 'Backed up ${result.files} encrypted containers '
-          '(${result.totalBytes} bytes). Only ciphertext left this '
-          'device.';
+          '(${result.totalBytes} bytes) at $hh:$mm. Only ciphertext '
+          'left this device.';
     } on CloudException catch (e) {
       return e.message;
     } on Object {
@@ -925,6 +948,7 @@ class _BitLockAppState extends State<BitLockApp> {
                 return cleared;
               },
         cloudConfigured: _cloudService?.isConfigured ?? false,
+        onCloudConnect: store == null ? null : _cloudConnect,
         onCloudBackUp: store == null ? null : _cloudBackUp,
         onCloudRestore: store == null ? null : _cloudRestore,
         onCloudListBackups: store == null ? null : _cloudListBackups,
