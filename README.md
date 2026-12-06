@@ -19,3 +19,11 @@ Run `dart run bin/bitlock_cli.dart encrypt <input> <output.bitlock>` or `dart ru
 ## What BitLock does not protect against
 
 See the complete “BitLock cannot guarantee protection against” list in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). It includes camera photography, compromised or rooted devices, memory inspection after authorized decryption, deliberate sharing or retyping of visible content, unsupported capture paths, and plaintext already exported.
+
+## Installing the Android app
+
+Download `bitlock.apk` from the [latest release](https://github.com/SUJITHCHALLA12/BitLock/releases/tag/latest) and install it (Android 7.0+, minSdk 24).
+
+**Upgrading from a build installed before December 2026:** those early builds were debug-signed, and Android will not install the current release over them ("App not installed"). Uninstall the old BitLock once, then install the new APK. The early builds stored no real vault data, so nothing is lost. Every release since is signed with the project upload keystore and installs as an in-place update that preserves your vaults.
+
+Once you have created real vaults in a signed build, do not uninstall without exporting first — uninstalling deletes the app's private storage.
