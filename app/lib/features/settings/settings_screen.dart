@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../data/remote/cloud_service.dart';
 import '../../widgets/bitlock_widgets.dart';
@@ -75,7 +76,7 @@ class SettingsScreen extends StatefulWidget {
     required this.onClearTempFiles,
     required this.onOpenAuditLog,
     required this.onOpenShareManagement,
-    this.appVersion = '0.2.2',
+    this.appVersion,
     this.cloudConfigured = false,
     this.onCloudConnect,
     this.onCloudBackUp,
@@ -103,8 +104,11 @@ class SettingsScreen extends StatefulWidget {
   /// Opens share-link management.
   final VoidCallback onOpenShareManagement;
 
-  /// App version shown in the About section.
-  final String appVersion;
+  /// App version shown in the About section. When null (the app
+  /// itself), the real package version is read at runtime via
+  /// package_info_plus, so About can never drift from pubspec.
+  /// Tests and previews may pass an explicit label.
+  final String? appVersion;
 
   /// Whether this build carries cloud configuration (the
   /// SUPABASE_URL / SUPABASE_ANON_KEY dart-defines). When false,
@@ -142,6 +146,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _cloudBusy;
   bool _cloudConnecting = false;
   CloudConnectResult? _cloudConnectResult;
+  String? _packageVersion;
 
   static const List<int> _autoLockOptions = <int>[0, 1, 5, 15, 30];
 
@@ -149,10 +154,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     _data = widget.initial;
+    if (widget.appVersion == null) {
+      unawaited(_loadPackageVersion());
+    }
     // Cloud already on when the screen opens: check the connection
     // now, so the status line reflects the server, not the switch.
     if (widget.cloudConfigured && _data.cloudEnabled) {
       unawaited(_connectCloud());
+    }
+  }
+
+  /// Reads the real package version for the About section.
+  Future<void> _loadPackageVersion() async {
+    try {
+      final PackageInfo info = await PackageInfo.fromPlatform();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _packageVersion = info.buildNumber.isEmpty
+            ? info.version
+            : '${info.version}+${info.buildNumber}';
+      });
+    } on Exception {
+      // No platform package info (tests/preview): About shows a
+      // dash rather than a stale hardcoded version.
+      if (mounted) {
+        setState(() {
+          _packageVersion = '—';
+        });
+      }
     }
   }
 
@@ -597,7 +628,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.info_outline),
             title: const Text('Version'),
-            subtitle: Text(widget.appVersion),
+            subtitle: Text(widget.appVersion ?? _packageVersion ?? '…'),
           ),
           ListTile(
             leading: const Icon(Icons.privacy_tip_outlined),
