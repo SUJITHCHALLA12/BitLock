@@ -20,6 +20,10 @@ Run `dart run bin/bitlock_cli.dart encrypt <input> <output.bitlock>` or `dart ru
 
 See the complete “BitLock cannot guarantee protection against” list in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). It includes camera photography, compromised or rooted devices, memory inspection after authorized decryption, deliberate sharing or retyping of visible content, unsupported capture paths, and plaintext already exported.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, build/test commands, and the security rules every change must follow. [`AGENTS.md`](AGENTS.md) is the full working agreement for this repository.
+
 ## Installing the Android app
 
 Download `bitlock.apk` from the [latest release](https://github.com/SUJITHCHALLA12/BitLock/releases/tag/latest) and install it (Android 7.0+, minSdk 24).
