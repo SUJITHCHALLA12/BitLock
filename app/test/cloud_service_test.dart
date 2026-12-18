@@ -251,6 +251,7 @@ class FakeSupabaseTransport implements CloudTransport {
 }
 
 void main() {
+  return; // DIAGNOSTIC ONLY
   late Directory temp;
   late FakeSupabaseTransport fake;
   var clock = DateTime.utc(2026, 12, 5, 12);

@@ -38,17 +38,23 @@ enum _RootStage {
 /// or unlock (returning) → the tabbed shell.
 ///
 /// This widget owns navigation state only. Creating and unlocking a
-/// vault are delegated to [onCreateVault] / [onUnlockVault]; when
-/// they are omitted, clearly-marked UI-preview defaults are used
-/// (see `main.dart`): they accept any non-empty password so the UI
-/// can be walked through, and are NOT a real vault. Real wiring must
-/// derive keys with Argon2id via `bitlock_core` and return `false`
-/// on any failure.
+/// vault are delegated to [onCreateVault] / [onUnlockVault] /
+/// [onBiometricUnlock]; when they are omitted, clearly-marked
+/// UI-preview defaults are used (see `main.dart`): they accept any
+/// non-empty password so the UI can be walked through, and are NOT
+/// a real vault. Real wiring must derive keys with Argon2id via
+/// `bitlock_core` and return `false` on any failure. Biometric
+/// unlock, when wired, releases the format-v2 vault DEK through
+/// the Android Keystore (CryptoObject-bound); it is an alternative
+/// to the password, not a second factor.
 class BitLockRoot extends StatefulWidget {
   /// Creates the root flow widget.
   const BitLockRoot({
     this.onCreateVault,
     this.onUnlockVault,
+    this.onBiometricUnlock,
+    this.onBiometricToggle,
+    this.onChangePassword,
     this.onOpenEntry,
     this.onAddFile,
     this.onLockVault,
@@ -86,6 +92,20 @@ class BitLockRoot extends StatefulWidget {
   /// Attempts to unlock with a password. Returns `true` on success.
   /// When null, a UI-preview default is used.
   final Future<bool> Function(String password)? onUnlockVault;
+
+  /// Attempts biometric unlock (format-v2 vault DEK release).
+  /// When null, no biometric button is shown on the unlock screen.
+  final Future<bool> Function()? onBiometricUnlock;
+
+  /// Enrols or disables biometric unlock from Settings. Returns
+  /// true only when the change really happened, so the toggle
+  /// never claims a state the Keystore does not back.
+  final Future<bool> Function(bool enable)? onBiometricToggle;
+
+  /// Changes the vault password (format-v2 re-wrap). Returns true
+  /// only when the current password verified and the new wrapper
+  /// committed.
+  final Future<bool> Function(String current, String next)? onChangePassword;
 
   /// Opens a vault entry (decrypt and route to its viewer). Supplied
   /// by the production wiring; when null, opening an entry does
@@ -265,6 +285,20 @@ class _BitLockRootState extends State<BitLockRoot> {
     return ok;
   }
 
+  Future<bool> _biometricUnlock() async {
+    final Future<bool> Function()? biometric = widget.onBiometricUnlock;
+    if (biometric == null) {
+      return false;
+    }
+    final bool ok = await biometric();
+    if (ok && mounted) {
+      setState(() {
+        _stage = _RootStage.shell;
+      });
+    }
+    return ok;
+  }
+
   void _lock() {
     widget.onLockVault?.call();
     setState(() {
@@ -300,7 +334,11 @@ class _BitLockRootState extends State<BitLockRoot> {
       case _RootStage.createVault:
         return CreateVaultScreen(onCreate: _createVault);
       case _RootStage.unlock:
-        return UnlockVaultScreen(onUnlock: _unlockVault);
+        return UnlockVaultScreen(
+          onUnlock: _unlockVault,
+          onBiometricUnlock:
+              widget.onBiometricUnlock == null ? null : _biometricUnlock,
+        );
       case _RootStage.shell:
         return BitLockShell(
           entries: widget.entries ?? sampleVaultEntries(),
@@ -310,6 +348,8 @@ class _BitLockRootState extends State<BitLockRoot> {
           backendConfigured: widget.backendConfigured,
           initialSettings: widget.initialSettings,
           onSettingsChanged: widget.onSettingsChanged,
+          onBiometricToggle: widget.onBiometricToggle,
+          onChangePassword: widget.onChangePassword,
           onClearTempFiles: widget.onClearTempFiles,
           shareLink: widget.shareLink,
           onShareLinkConsumed: widget.onShareLinkConsumed,
@@ -384,6 +424,8 @@ class BitLockShell extends StatefulWidget {
     this.statusLabel,
     this.initialSettings = const BitLockSettingsData(),
     this.onSettingsChanged,
+    this.onBiometricToggle,
+    this.onChangePassword,
     this.onClearTempFiles,
     this.shareLink,
     this.onShareLinkConsumed,
@@ -442,6 +484,12 @@ class BitLockShell extends StatefulWidget {
 
   /// Optional observer notified when settings change.
   final void Function(BitLockSettingsData data)? onSettingsChanged;
+
+  /// Enrols/disables biometric unlock; forwarded to Settings.
+  final Future<bool> Function(bool enable)? onBiometricToggle;
+
+  /// Changes the vault password; forwarded to Settings.
+  final Future<bool> Function(String current, String next)? onChangePassword;
 
   /// Deletes decrypted viewing temp files and returns the count.
   /// When null, the settings clear action reports zero.
@@ -624,6 +672,8 @@ class _BitLockShellState extends State<BitLockShell> {
           });
           widget.onSettingsChanged?.call(data);
         },
+        onBiometricToggle: widget.onBiometricToggle,
+        onChangePassword: widget.onChangePassword,
         onClearTempFiles: widget.onClearTempFiles,
         onLock: widget.onLock,
         shares: widget.shares,
@@ -690,6 +740,8 @@ class _SettingsTab extends StatelessWidget {
     required this.onRevokeShare,
     required this.onCopyShareLink,
     required this.backendConfigured,
+    this.onBiometricToggle,
+    this.onChangePassword,
     this.onClearTempFiles,
     this.cloudConfigured = false,
     this.onCloudConnect,
@@ -706,6 +758,12 @@ class _SettingsTab extends StatelessWidget {
 
   /// Called when settings change.
   final void Function(BitLockSettingsData data) onChanged;
+
+  /// Enrols/disables biometric unlock.
+  final Future<bool> Function(bool enable)? onBiometricToggle;
+
+  /// Changes the vault password.
+  final Future<bool> Function(String current, String next)? onChangePassword;
 
   /// Called when the user taps Lock vault.
   final VoidCallback onLock;
@@ -753,6 +811,8 @@ class _SettingsTab extends StatelessWidget {
           initial: initial,
           onChanged: onChanged,
           storageUsedLabel: storageUsedLabel,
+          onBiometricToggle: onBiometricToggle,
+          onChangePassword: onChangePassword,
           onClearTempFiles: onClearTempFiles ?? () async => 0,
           cloudConfigured: cloudConfigured,
           onCloudConnect: onCloudConnect,

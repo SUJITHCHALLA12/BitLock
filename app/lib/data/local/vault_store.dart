@@ -61,57 +61,85 @@ class VaultViewFile extends VaultViewContent {
   final File file;
 }
 
-/// The real local vault: a directory of version 1 BitLock containers
-/// managed through `bitlock_core`.
+/// The real local vault, format v2 (issue #12).
 ///
 /// Layout under [root]:
-/// - `vault/vault.bitlock` — a small verifier container. Creating a
-///   vault writes it; unlocking means reading its authenticated
-///   metadata with the supplied password, which succeeds only for the
-///   correct password.
-/// - `vault/files/<id>.bitlock` — one container per stored file. The
-///   `<id>` is random; the file's name, MIME type, and creation time
-///   live only inside the container's encrypted metadata (the core's
-///   metadata-privacy contract), so nothing about a file is readable
-///   from disk before unlock.
-/// - `vault/audit.log` — the append-only audit log (see
-///   [AuditLogStore]); its details are entry IDs, not file names.
-/// - `vault/view-tmp/` — decrypted temp files for viewing entries
-///   too large for memory; swept on lock, on startup, and from the
-///   settings screen (see [VaultViewFile]).
+/// - `vault/vault.json` — the format-v2 manifest: a random vault
+///   DEK wrapped under the password-derived KEK (Argon2id). The
+///   password itself is never stored in any recoverable form.
+/// - `vault/vault.bitlock` — a small v2 verifier container.
+///   Unlocking means unwrapping the vault DEK (password wrapper or
+///   biometric wrapper — either one; alternative unlock, not
+///   two-factor) and authenticating the verifier under it.
+/// - `vault/files/<id>.bitlock` — one v2 container per stored
+///   file. The `<id>` is random; name, MIME type, and creation
+///   time live only inside the container's encrypted metadata.
+/// - `vault/biometric.wrap` — the vault DEK wrapped by the
+///   Android Keystore biometric key (opaque bytes from the
+///   platform channel). Device-local: excluded from Android
+///   backup and never uploaded by cloud backup.
+/// - `vault/migration.json` — present only while a v1 → v2
+///   migration is in progress; its presence makes the next
+///   password unlock resume the migration, and biometric unlock
+///   is refused until it completes.
+/// - `vault/audit.log`, `vault/view-tmp/` — as before.
 ///
-/// The password is held in memory only while the vault is unlocked and
-/// is dropped by [lock]. Dart strings cannot be zeroed, so clearing is
-/// best-effort, the same standard the core documents for its buffers.
+/// A pre-v2 (v1) vault is migrated on its first password unlock:
+/// journal first, manifest second, then each container is
+/// rewritten to a temp file, fully authenticated, swapped into
+/// place (the v1 original is kept until that file's swap
+/// commits), and only then is the journal removed. Interruption
+/// at any point leaves a vault that either still opens as v1 or
+/// resumes migration on the next password unlock — never neither.
+/// If migration cannot run (for example, not enough free space),
+/// the vault still unlocks as v1 for that session and migration
+/// is retried on the next unlock; the user is never locked out
+/// by an upgrade.
 ///
-/// Note on cost: every container carries its own salt, so each file
-/// operation runs one Argon2id derivation with the production
-/// parameters (~5 s on entry-level hardware, per the Phase 1
-/// benchmark). Listing a vault therefore costs one derivation per file.
+/// While unlocked, the vault DEK is held in memory and cleared by
+/// [lock]. The password is held only during a migration session
+/// (remaining v1 containers need it) and dropped when migration
+/// completes or the vault locks.
 class VaultStore {
-  /// Creates a store rooted at [root]. [kdf] overrides the parameters
-  /// used when *creating* containers (decryption always uses the
-  /// parameters stored in each container's header); it exists so tests
-  /// can use fast parameters and defaults to production strength.
-  /// [viewBytesLimit] overrides [maxViewBytes] for the same reason:
-  /// tests can exercise the temp-file viewing path without encrypting
-  /// 64 MiB.
-  VaultStore(this.root, {this.kdf = const KdfParams(), int? viewBytesLimit})
-      : _viewBytesLimit = viewBytesLimit ?? maxViewBytes;
+  /// Creates a store rooted at [root]. [kdf] overrides the
+  /// parameters used when *creating* wrappers (unwrapping always
+  /// uses the stored parameters); it exists so tests can use fast
+  /// parameters. [viewBytesLimit] overrides [maxViewBytes] for the
+  /// same reason. [freeSpaceBytes] reports available storage for
+  /// the migration pre-check (the app wires it to Android StatFs;
+  /// null means unknown, and the check is skipped rather than
+  /// blocking unlock). [onMigrationStep] is a test seam invoked
+  /// at named migration/password-change steps; throwing from it
+  /// simulates a crash at that point.
+  VaultStore(
+    this.root, {
+    this.kdf = const KdfParams(),
+    int? viewBytesLimit,
+    this.freeSpaceBytes,
+    this.onMigrationStep,
+  }) : _viewBytesLimit = viewBytesLimit ?? maxViewBytes;
 
   /// Root directory that holds the vault (created on demand).
   final Directory root;
 
-  /// KDF parameters used for containers this store creates.
+  /// KDF parameters used for wrappers this store creates.
   final KdfParams kdf;
+
+  /// Available-storage probe for the migration free-space check.
+  final Future<int?> Function()? freeSpaceBytes;
+
+  /// Test seam: called at named steps during migration and
+  /// password change. Null in production.
+  final void Function(String step)? onMigrationStep;
 
   /// Largest plaintext, in bytes, that [readFileBytes] will decrypt
   /// into memory for the in-app viewers.
   static const int maxViewBytes = 64 * 1024 * 1024;
 
-  /// The effective in-memory view limit for this store.
   final int _viewBytesLimit;
 
+  List<int>? _vaultDek;
+  List<int>? _vaultId;
   String? _password;
   AuditLogStore? _audit;
   final Map<String, DateTime> _lastAccessed = <String, DateTime>{};
@@ -125,50 +153,119 @@ class VaultStore {
 
   File get _verifierFile => File('${_vaultDir.path}/vault.bitlock');
 
+  File get _manifestFile => File('${_vaultDir.path}/vault.json');
+
+  File get _manifestBackupFile => File('${_vaultDir.path}/vault.json.bak');
+
+  File get _journalFile => File('${_vaultDir.path}/migration.json');
+
+  File get _biometricBlobFile => File('${_vaultDir.path}/biometric.wrap');
+
   /// Whether the vault is currently unlocked in this session.
-  bool get isUnlocked => _password != null;
+  bool get isUnlocked => _vaultDek != null || _password != null;
 
   /// Whether a vault already exists under [root].
-  Future<bool> hasVault() => _verifierFile.exists();
+  Future<bool> hasVault() async =>
+      await _verifierFile.exists() || await _manifestFile.exists();
 
-  /// Creates a new vault protected by [password]. Returns false when a
-  /// vault already exists or the verifier container cannot be written.
+  /// Whether a v1 → v2 migration is pending or in progress.
+  Future<bool> get migrationPending => _journalFile.exists();
+
+  /// Creates a new format-v2 vault protected by [password].
+  /// Returns false when a vault already exists.
   Future<bool> createVault(String password) async {
     if (await hasVault()) {
       return false;
     }
     await _filesDir.create(recursive: true);
+    final created = await createVaultManifest(password, kdf: kdf);
     final seed = File('${_vaultDir.path}/.seed');
     try {
-      await seed.writeAsBytes(utf8.encode('bitlock-vault-v1'), flush: true);
-      await encryptFile(
+      await _writeManifestAtomically(created.manifest);
+      await seed.writeAsBytes(utf8.encode('bitlock-vault-v2'), flush: true);
+      await encryptFileV2(
         seed.path,
         _verifierFile.path,
-        password,
-        kdf: kdf,
+        created.dek,
+        created.manifest.vaultId,
         filename: 'vault.bitlock',
         mimeType: 'application/x-bitlock-vault',
       );
     } on Object {
+      created.dek.fillRange(0, created.dek.length, 0);
       return false;
     } finally {
       if (await seed.exists()) {
         await seed.delete();
       }
     }
-    _password = password;
+    _vaultDek = created.dek;
+    _vaultId = created.manifest.vaultId;
     _audit = await _openAudit();
     await _audit!.append('Vault created', '');
     return true;
   }
 
-  /// Unlocks the vault with [password]. Returns false for a wrong
-  /// password or when no vault exists; the failure is generic, exactly
-  /// as the core reports it.
+  /// Unlocks with [password].
+  ///
+  /// Format-v2 vault: unwraps the vault DEK from the manifest and
+  /// authenticates the verifier. Legacy v1 vault: verifies the
+  /// password against the v1 verifier, then migrates to v2
+  /// (resuming an interrupted migration when a journal exists).
+  /// Returns false for a wrong password or no vault; a migration
+  /// that cannot complete still returns true with a legacy
+  /// session (see the class doc) rather than locking the user out.
   Future<bool> unlock(String password) async {
     if (!await hasVault()) {
       return false;
     }
+    final manifest = await _loadManifest();
+    if (manifest != null) {
+      final List<int> dek;
+      try {
+        dek = await unwrapVaultDek(manifest, password);
+      } on BitlockIntegrityException {
+        return false;
+      }
+      _vaultDek = dek;
+      _vaultId = manifest.vaultId;
+      _password = password;
+      _audit = await _openAudit();
+      if (await _journalFile.exists()) {
+        var done = false;
+        try {
+          done = await _runMigration(password, dek, manifest.vaultId);
+        } on Object {
+          // Interrupted migration: the journal stays and the
+          // session continues with the password held; the next
+          // unlock resumes. Never lock the user out over this.
+          done = false;
+        }
+        if (done) {
+          _password = null;
+        }
+      } else {
+        // Verify the verifier under the unwrapped DEK. A manifest
+        // that unwraps but a verifier that does not authenticate
+        // means mixed/corrupt state; fail closed.
+        try {
+          if (await containerVersion(_verifierFile.path) == 2) {
+            await readContainerInfoV2(
+              _verifierFile.path,
+              dek,
+              manifest.vaultId,
+            );
+          }
+        } on BitlockIntegrityException {
+          lock();
+          return false;
+        }
+        _password = null;
+      }
+      await _audit!.append('Vault opened', '');
+      return true;
+    }
+    // Legacy v1 vault.
     try {
       await readContainerInfo(_verifierFile.path, password);
     } on BitlockIntegrityException {
@@ -177,13 +274,160 @@ class VaultStore {
     _password = password;
     _audit = await _openAudit();
     await _audit!.append('Vault opened', '');
+    var migrated = false;
+    try {
+      migrated = await _migrateLegacyVault(password);
+    } on Object {
+      migrated = false;
+    }
+    if (migrated) {
+      _password = null;
+    }
     return true;
   }
 
-  /// Locks the vault: drops the in-memory password and cached state,
-  /// and sweeps any viewing temp files (plaintext left on disk by a
-  /// large-file viewing session must not outlive the unlock).
+  /// Unlocks with a vault DEK released by the biometric wrapper.
+  ///
+  /// The DEK is verified against the v2 verifier before the
+  /// session starts, so a stale or transplanted blob fails
+  /// closed. Refused while a migration journal exists: finishing
+  /// migration needs the password for remaining v1 containers.
+  /// Ownership of [dek] passes to the store on success; on
+  /// failure it is cleared here.
+  Future<bool> unlockWithVaultDek(List<int> dek) async {
+    final manifest = await _loadManifest();
+    if (manifest == null || await _journalFile.exists()) {
+      dek.fillRange(0, dek.length, 0);
+      return false;
+    }
+    try {
+      await readContainerInfoV2(_verifierFile.path, dek, manifest.vaultId);
+    } on Object {
+      dek.fillRange(0, dek.length, 0);
+      return false;
+    }
+    _vaultDek = dek;
+    _vaultId = manifest.vaultId;
+    _audit = await _openAudit();
+    await _audit!.append('Vault opened', '');
+    return true;
+  }
+
+  /// The vault id of the unlocked vault, for binding the
+  /// biometric wrapper's AAD. Null while locked.
+  List<int>? get vaultId => _vaultId == null ? null : List<int>.of(_vaultId!);
+
+  /// A copy of the vault DEK for biometric enrolment (the Android
+  /// layer wraps it under the Keystore biometric key). The caller
+  /// must clear the copy. Null unless unlocked as format v2.
+  List<int>? vaultDekForBiometricEnroll() =>
+      _vaultDek == null ? null : List<int>.of(_vaultDek!);
+
+  /// The vault id from the manifest, readable while locked so
+  /// the biometric wrapper's AAD can be bound before unlock.
+  /// Null for a legacy v1 vault or no vault.
+  Future<List<int>?> manifestVaultId() async {
+    final manifest = await _loadManifest();
+    return manifest == null ? null : List<int>.of(manifest.vaultId);
+  }
+
+  /// Whether a biometric wrapped blob is stored on this device.
+  Future<bool> hasBiometricBlob() => _biometricBlobFile.exists();
+
+  /// Stores the biometric wrapped blob (opaque Keystore output).
+  Future<void> saveBiometricBlob(List<int> blob) async {
+    await _vaultDir.create(recursive: true);
+    final temp = File('${_biometricBlobFile.path}.tmp');
+    await temp.writeAsBytes(blob, flush: true);
+    await temp.rename(_biometricBlobFile.path);
+    await _audit?.append('Biometric unlock enabled', '');
+  }
+
+  /// Reads the biometric wrapped blob, or null when absent.
+  Future<List<int>?> readBiometricBlob() async {
+    if (!await _biometricBlobFile.exists()) {
+      return null;
+    }
+    return _biometricBlobFile.readAsBytes();
+  }
+
+  /// Deletes the biometric wrapped blob (disable, or after the
+  /// Keystore key was invalidated by an enrolment change). The
+  /// password wrapper is untouched, so the vault always still
+  /// opens with the password.
+  Future<void> clearBiometricBlob({bool audit = true}) async {
+    if (await _biometricBlobFile.exists()) {
+      await _biometricBlobFile.delete();
+    }
+    if (audit) {
+      await _audit?.append('Biometric unlock disabled', '');
+    }
+  }
+
+  /// Changes the vault password: re-wraps the vault DEK under
+  /// [newPassword] and atomically swaps the manifest. Containers
+  /// and the biometric wrapper are untouched. Returns false when
+  /// [currentPassword] does not unwrap the manifest.
+  ///
+  /// Crash behaviour: the new manifest is written to a temp file
+  /// and verified, the old manifest is renamed aside, the temp
+  /// file is renamed into place (the commit point), then the old
+  /// copy is deleted. A crash before the commit point leaves the
+  /// old password working (recovery restores the aside copy); a
+  /// crash after it leaves the new password working. There is no
+  /// point where neither works.
+  Future<bool> changePassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
+    final manifest = await _loadManifest();
+    if (manifest == null) {
+      return false;
+    }
+    final List<int> dek;
+    try {
+      dek = await unwrapVaultDek(manifest, currentPassword);
+    } on BitlockIntegrityException {
+      return false;
+    }
+    try {
+      final rewrapped = await rewrapVaultManifest(
+        manifest,
+        dek,
+        newPassword,
+        kdf: kdf,
+      );
+      // Verify the new wrapper before it can become live.
+      final check = await unwrapVaultDek(rewrapped, newPassword);
+      final matches = _bytesEqual(check, dek);
+      check.fillRange(0, check.length, 0);
+      if (!matches) {
+        return false;
+      }
+      final temp = File('${_manifestFile.path}.tmp');
+      await temp.writeAsString(jsonEncode(rewrapped.toJson()), flush: true);
+      onMigrationStep?.call('password-change:temp-written');
+      if (await _manifestBackupFile.exists()) {
+        await _manifestBackupFile.delete();
+      }
+      await _manifestFile.rename(_manifestBackupFile.path);
+      onMigrationStep?.call('password-change:old-aside');
+      await temp.rename(_manifestFile.path);
+      onMigrationStep?.call('password-change:committed');
+      await _manifestBackupFile.delete();
+      await _audit?.append('Vault password changed', '');
+      return true;
+    } finally {
+      dek.fillRange(0, dek.length, 0);
+    }
+  }
+
+  /// Locks the vault: clears the in-memory vault DEK and any
+  /// migration-session password, and sweeps viewing temp files.
   void lock() {
+    _vaultDek?.fillRange(0, _vaultDek!.length, 0);
+    _vaultDek = null;
+    _vaultId = null;
     _password = null;
     _audit = null;
     _lastAccessed.clear();
@@ -195,7 +439,7 @@ class VaultStore {
   /// metadata. Containers that fail authentication are skipped and
   /// recorded once per session in the audit log.
   Future<List<VaultEntry>> listEntries() async {
-    final password = _requirePassword();
+    _requireUnlocked();
     _seedLastAccessedFromAudit();
     final entries = <VaultEntry>[];
     if (await _filesDir.exists()) {
@@ -205,7 +449,7 @@ class VaultStore {
         }
         final id = entity.uri.pathSegments.last.replaceAll('.bitlock', '');
         try {
-          final info = await readContainerInfo(entity.path, password);
+          final info = await _containerInfo(entity.path);
           entries.add(
             VaultEntry(
               id: id,
@@ -229,23 +473,34 @@ class VaultStore {
   }
 
   /// Encrypts the file at [sourcePath] into the vault under its
-  /// original [filename] and returns the new entry.
+  /// original [filename] and returns the new entry. New containers
+  /// are format v2 whenever the vault DEK is available.
   Future<VaultEntry> importFile({
     required String sourcePath,
     required String filename,
   }) async {
-    final password = _requirePassword();
+    _requireUnlocked();
     await _filesDir.create(recursive: true);
     final id = _newId();
     final dest = File('${_filesDir.path}/$id.bitlock');
-    await encryptFile(
-      sourcePath,
-      dest.path,
-      password,
-      kdf: kdf,
-      filename: filename,
-    );
-    final info = await readContainerInfo(dest.path, password);
+    if (_vaultDek != null && _vaultId != null) {
+      await encryptFileV2(
+        sourcePath,
+        dest.path,
+        _vaultDek!,
+        _vaultId!,
+        filename: filename,
+      );
+    } else {
+      await encryptFile(
+        sourcePath,
+        dest.path,
+        _password!,
+        kdf: kdf,
+        filename: filename,
+      );
+    }
+    final info = await _containerInfo(dest.path);
     await _audit?.append('File added', id);
     return VaultEntry(
       id: id,
@@ -257,47 +512,33 @@ class VaultStore {
     );
   }
 
-  /// Fully decrypts [entry] into memory for viewing. Throws
-  /// [VaultFileTooLargeException] when the plaintext exceeds the
-  /// view limit, and [BitlockIntegrityException] when the container
-  /// fails authentication. The returned bytes are caller-owned.
+  /// Fully decrypts [entry] into memory for viewing.
   Future<List<int>> readFileBytes(VaultEntry entry) async {
-    final password = _requirePassword();
+    _requireUnlocked();
     final file = File('${_filesDir.path}/${entry.id}.bitlock');
-    final info = await readContainerInfo(file.path, password);
+    final info = await _containerInfo(file.path);
     if (info.plaintextLength > _viewBytesLimit) {
       throw VaultFileTooLargeException(info.plaintextLength);
     }
-    final bytes = await decryptToBytes(file.path, password);
+    final bytes = await _decryptBytes(file.path);
     await _recordView(entry.id);
     return bytes;
   }
 
   /// Opens [entry] for viewing, choosing the memory or temp-file
-  /// path by size.
-  ///
-  /// Entries whose plaintext fits the view limit come back as
-  /// [VaultViewBytes] (the `decryptToBytes` path; nothing touches
-  /// disk). Larger entries are decrypted with the core's streaming
-  /// [decryptFile] into a randomly named temp file in the vault's
-  /// `view-tmp` directory and come back as [VaultViewFile]; the
-  /// caller owns that file and must pass it to [deleteViewFile] when
-  /// the viewer closes. Because `decryptFile` installs its output
-  /// only after every chunk and end-of-file verify, a failed open
-  /// leaves no plaintext behind. Throws [BitlockIntegrityException]
-  /// when the container fails authentication.
+  /// path by size. See [VaultViewFile] for the temp-file contract.
   Future<VaultViewContent> openForViewing(VaultEntry entry) async {
-    final password = _requirePassword();
+    _requireUnlocked();
     final file = File('${_filesDir.path}/${entry.id}.bitlock');
-    final info = await readContainerInfo(file.path, password);
+    final info = await _containerInfo(file.path);
     if (info.plaintextLength <= _viewBytesLimit) {
-      final bytes = await decryptToBytes(file.path, password);
+      final bytes = await _decryptBytes(file.path);
       await _recordView(entry.id);
       return VaultViewBytes(bytes);
     }
     await _viewTmpDir.create(recursive: true);
     final temp = File('${_viewTmpDir.path}/${_newId()}.tmp');
-    await decryptFile(file.path, temp.path, password);
+    await _decryptToFile(file.path, temp.path);
     await _recordView(entry.id);
     return VaultViewFile(temp);
   }
@@ -311,10 +552,7 @@ class VaultStore {
   }
 
   /// Deletes every file in the viewing temp directory and returns
-  /// how many were removed. Used by the settings screen's
-  /// clear-temporary-files action, by [lock], and by the app's
-  /// startup sweep. Vault ciphertext is never touched: only the
-  /// `view-tmp` directory is cleared.
+  /// how many were removed. Vault ciphertext is never touched.
   Future<int> clearViewTempFiles() async {
     var cleared = 0;
     if (await _viewTmpDir.exists()) {
@@ -328,22 +566,17 @@ class VaultStore {
     return cleared;
   }
 
-  /// Decrypts [entry] to [destPath] (which must not already exist, per
-  /// the core's overwrite-refusal contract) and records the export.
+  /// Decrypts [entry] to [destPath] (which must not already exist)
+  /// and records the export.
   Future<void> exportFile(VaultEntry entry, String destPath) async {
-    final password = _requirePassword();
-    await decryptFile(
-      '${_filesDir.path}/${entry.id}.bitlock',
-      destPath,
-      password,
-    );
+    _requireUnlocked();
+    await _decryptToFile('${_filesDir.path}/${entry.id}.bitlock', destPath);
     await _audit?.append('File exported', entry.id);
   }
 
-  /// Deletes [entry]'s container. This is the user deleting their own
-  /// file from the vault home, never a response to tampering.
+  /// Deletes [entry]'s container.
   Future<void> deleteEntry(VaultEntry entry) async {
-    _requirePassword();
+    _requireUnlocked();
     final file = File('${_filesDir.path}/${entry.id}.bitlock');
     if (await file.exists()) {
       await file.delete();
@@ -352,28 +585,18 @@ class VaultStore {
     await _audit?.append('File deleted', entry.id);
   }
 
-  /// Renames [entry] to [newName] and returns the updated entry.
-  ///
-  /// The name lives only in the container's encrypted metadata, so
-  /// this is the core's metadata rewrite ([renameContainer]): the
-  /// data chunks and the file's key are untouched, the format is
-  /// unchanged, and the rewritten container is re-authenticated
-  /// before it is swapped into place. The swap goes through a
-  /// backup name so an interrupted rename never leaves the entry
-  /// duplicated or half-written; leftovers from an interrupted
-  /// rename are reconciled at the start of the next rename of the
-  /// same entry. Throws [ArgumentError] for an empty name or a name
-  /// that would overflow the metadata record, and
-  /// [BitlockIntegrityException] when the container fails
-  /// authentication.
+  /// Renames [entry] to [newName] via the core's metadata rewrite
+  /// (v2 or v1 matching the container), swapped in through a
+  /// backup name so an interrupted rename never duplicates or
+  /// half-writes the entry.
   Future<VaultEntry> renameEntry(VaultEntry entry, String newName) async {
-    final password = _requirePassword();
+    _requireUnlocked();
     final trimmed = newName.trim();
     if (trimmed.isEmpty) {
       throw ArgumentError.value(newName, 'newName', 'Name must not be empty');
     }
     final source = File('${_filesDir.path}/${entry.id}.bitlock');
-    final info = await readContainerInfo(source.path, password);
+    final info = await _containerInfo(source.path);
     final candidate = BitlockMetadata(
       filename: trimmed,
       mimeType: info.metadata.mimeType,
@@ -388,9 +611,6 @@ class VaultStore {
     }
     final temp = File('${_filesDir.path}/${entry.id}.rename-tmp');
     final backup = File('${_filesDir.path}/${entry.id}.bitlock.bak');
-    // Reconcile an interrupted earlier rename of this entry: a
-    // leftover backup means the swap stopped midway — restore it if
-    // the live container is missing, otherwise it is stale.
     if (await backup.exists()) {
       if (await source.exists()) {
         await backup.delete();
@@ -401,17 +621,24 @@ class VaultStore {
     if (await temp.exists()) {
       await temp.delete();
     }
-    await renameContainer(
-      source.path,
-      temp.path,
-      password,
-      newFilename: trimmed,
-    );
+    if (await containerVersion(source.path) == 2) {
+      await renameContainerV2(
+        source.path,
+        temp.path,
+        _vaultDek!,
+        _vaultId!,
+        newFilename: trimmed,
+      );
+    } else {
+      await renameContainer(
+        source.path,
+        temp.path,
+        _password!,
+        newFilename: trimmed,
+      );
+    }
     try {
-      // Re-authenticate the rewritten container before it becomes
-      // the live one; a mismatch here means the rename did not take
-      // and the original stays in place.
-      final check = await readContainerInfo(temp.path, password);
+      final check = await _containerInfo(temp.path);
       if (check.metadata.filename != trimmed) {
         throw StateError('Rename verification failed');
       }
@@ -441,10 +668,7 @@ class VaultStore {
     );
   }
 
-  /// Audit entries for display, newest first. Entry-ID details are
-  /// resolved to file names using [names] (entry ID → name, as built
-  /// from [listEntries]); unknown IDs are shown as a generic label so
-  /// the log never invents a name.
+  /// Audit entries for display, newest first.
   Future<List<AuditLogEntry>> auditEntries({
     Map<String, String> names = const <String, String>{},
   }) async {
@@ -470,18 +694,273 @@ class VaultStore {
   Future<bool> auditChainValid() async =>
       _audit != null && await _audit!.verifyChain();
 
+  // ------------------------------------------------------------------
+  // Migration
+  // ------------------------------------------------------------------
+
+  /// Starts (or restarts) migration of a legacy v1 vault. Returns
+  /// true when the vault is fully v2 afterwards.
+  Future<bool> _migrateLegacyVault(String password) async {
+    // Free-space pre-check: migration writes a second copy of
+    // every container before swapping, so require the vault's
+    // total size plus headroom when the probe can answer.
+    final probe = freeSpaceBytes;
+    if (probe != null) {
+      final free = await probe();
+      if (free != null) {
+        var total = 0;
+        await for (final entity in _vaultDir.list(recursive: true)) {
+          if (entity is File && entity.path.endsWith('.bitlock')) {
+            total += await entity.length();
+          }
+        }
+        if (free < total + 1024 * 1024) {
+          await _audit?.append('Vault migration deferred', '');
+          return false;
+        }
+      }
+    }
+    final created = await createVaultManifest(password, kdf: kdf);
+    try {
+      await _writeJournal(created.manifest.vaultId, const <String>[]);
+      onMigrationStep?.call('migration:journal-written');
+      await _writeManifestAtomically(created.manifest);
+      onMigrationStep?.call('migration:manifest-written');
+    } on Object {
+      created.dek.fillRange(0, created.dek.length, 0);
+      rethrow;
+    }
+    _vaultDek = created.dek;
+    _vaultId = created.manifest.vaultId;
+    return _runMigration(password, created.dek, created.manifest.vaultId);
+  }
+
+  /// Migrates every remaining v1 container (verifier first), then
+  /// removes the journal. Idempotent: containers already at v2
+  /// are skipped, and leftovers from an interrupted per-file swap
+  /// are reconciled before that file is touched again. Returns
+  /// false when a container fails authentication — the journal
+  /// stays, the session continues with the password held, and the
+  /// next unlock retries.
+  Future<bool> _runMigration(
+    String password,
+    List<int> dek,
+    List<int> vaultId,
+  ) async {
+    final done = await _readJournalDone();
+    final targets = <File>[_verifierFile];
+    if (await _filesDir.exists()) {
+      final files = <File>[];
+      await for (final entity in _filesDir.list()) {
+        if (entity is File && entity.path.endsWith('.bitlock')) {
+          files.add(entity);
+        }
+      }
+      files.sort((a, b) => a.path.compareTo(b.path));
+      targets.addAll(files);
+    }
+    for (final target in targets) {
+      final name = target.uri.pathSegments.last;
+      await _reconcileSwapLeftovers(target, dek, vaultId);
+      if (!await target.exists()) {
+        continue;
+      }
+      if (await containerVersion(target.path) == 2) {
+        if (!done.contains(name)) {
+          done.add(name);
+          await _writeJournal(vaultId, done);
+        }
+        continue;
+      }
+      final temp = File('${target.path}.v2tmp');
+      if (await temp.exists()) {
+        await temp.delete();
+      }
+      try {
+        await migrateContainerV1ToV2(
+          target.path,
+          temp.path,
+          password,
+          dek,
+          vaultId,
+        );
+        // Verify the migrated container before it can go live.
+        await readContainerInfoV2(temp.path, dek, vaultId);
+      } on BitlockIntegrityException {
+        if (await temp.exists()) {
+          await temp.delete();
+        }
+        await _audit?.append('Vault migration deferred', '');
+        return false;
+      }
+      onMigrationStep?.call('migration:file-verified:$name');
+      final backup = File('${target.path}.v1bak');
+      if (await backup.exists()) {
+        await backup.delete();
+      }
+      await target.rename(backup.path);
+      onMigrationStep?.call('migration:old-aside:$name');
+      try {
+        await temp.rename(target.path);
+      } on Object {
+        await backup.rename(target.path);
+        rethrow;
+      }
+      // Commit point for this file passed; the v1 copy may go.
+      await backup.delete();
+      done.add(name);
+      await _writeJournal(vaultId, done);
+      onMigrationStep?.call('migration:file-committed:$name');
+    }
+    await _journalFile.delete();
+    await _audit?.append('Vault migrated to format v2', '');
+    return true;
+  }
+
+  /// Reconciles an interrupted per-file swap for [target]:
+  /// a leftover `.v1bak` with no live file means the swap stopped
+  /// after the original was moved aside — restore the verified
+  /// temp if it authenticates, otherwise restore the original.
+  /// A leftover backup next to a live file is stale and removed.
+  Future<void> _reconcileSwapLeftovers(
+    File target,
+    List<int> dek,
+    List<int> vaultId,
+  ) async {
+    final backup = File('${target.path}.v1bak');
+    final temp = File('${target.path}.v2tmp');
+    if (!await backup.exists()) {
+      return;
+    }
+    if (await target.exists()) {
+      await backup.delete();
+      return;
+    }
+    var tempValid = false;
+    if (await temp.exists()) {
+      try {
+        await readContainerInfoV2(temp.path, dek, vaultId);
+        tempValid = true;
+      } on Object {
+        tempValid = false;
+      }
+    }
+    if (tempValid) {
+      await temp.rename(target.path);
+      await backup.delete();
+    } else {
+      if (await temp.exists()) {
+        await temp.delete();
+      }
+      await backup.rename(target.path);
+    }
+  }
+
+  Future<void> _writeJournal(List<int> vaultId, List<String> done) async {
+    final temp = File('${_journalFile.path}.tmp');
+    await temp.writeAsString(
+      jsonEncode(<String, Object>{
+        'version': 2,
+        'vaultId': base64Encode(vaultId),
+        'done': done,
+      }),
+      flush: true,
+    );
+    await temp.rename(_journalFile.path);
+  }
+
+  Future<List<String>> _readJournalDone() async {
+    try {
+      final decoded = jsonDecode(await _journalFile.readAsString());
+      if (decoded is Map<String, dynamic> && decoded['done'] is List) {
+        return (decoded['done'] as List).whereType<String>().toList();
+      }
+    } on Object {
+      // A torn journal restarts bookkeeping; per-file state is
+      // re-derived from container versions, so nothing is lost.
+    }
+    return <String>[];
+  }
+
+  // ------------------------------------------------------------------
+  // Manifest persistence
+  // ------------------------------------------------------------------
+
+  /// Loads the manifest, recovering an interrupted password
+  /// change: a missing/unparseable manifest with a `.bak` aside
+  /// copy restores the aside copy (the change never committed);
+  /// a parseable manifest makes any aside copy stale.
+  Future<VaultManifest?> _loadManifest() async {
+    VaultManifest? manifest;
+    if (await _manifestFile.exists()) {
+      try {
+        manifest = VaultManifest.fromJson(
+          jsonDecode(await _manifestFile.readAsString()),
+        );
+      } on Object {
+        manifest = null;
+      }
+    }
+    if (manifest == null && await _manifestBackupFile.exists()) {
+      if (await _manifestFile.exists()) {
+        await _manifestFile.delete();
+      }
+      final temp = File('${_manifestFile.path}.tmp');
+      if (await temp.exists()) {
+        await temp.delete();
+      }
+      await _manifestBackupFile.rename(_manifestFile.path);
+      try {
+        manifest = VaultManifest.fromJson(
+          jsonDecode(await _manifestFile.readAsString()),
+        );
+      } on Object {
+        manifest = null;
+      }
+    } else if (manifest != null && await _manifestBackupFile.exists()) {
+      await _manifestBackupFile.delete();
+    }
+    return manifest;
+  }
+
+  Future<void> _writeManifestAtomically(VaultManifest manifest) async {
+    await _vaultDir.create(recursive: true);
+    final temp = File('${_manifestFile.path}.tmp');
+    await temp.writeAsString(jsonEncode(manifest.toJson()), flush: true);
+    await temp.rename(_manifestFile.path);
+  }
+
+  // ------------------------------------------------------------------
+  // Container dispatch (mixed v1/v2 during migration)
+  // ------------------------------------------------------------------
+
+  Future<BitlockContainerInfo> _containerInfo(String path) async {
+    if (await containerVersion(path) == 2) {
+      return readContainerInfoV2(path, _vaultDek!, _vaultId!);
+    }
+    return readContainerInfo(path, _password!);
+  }
+
+  Future<List<int>> _decryptBytes(String path) async {
+    if (await containerVersion(path) == 2) {
+      return decryptToBytesV2(path, _vaultDek!, _vaultId!);
+    }
+    return decryptToBytes(path, _password!);
+  }
+
+  Future<void> _decryptToFile(String path, String destPath) async {
+    if (await containerVersion(path) == 2) {
+      await decryptFileV2(path, destPath, _vaultDek!, _vaultId!);
+    } else {
+      await decryptFile(path, destPath, _password!);
+    }
+  }
+
   Future<void> _recordView(String entryId) async {
     _lastAccessed[entryId] = DateTime.now();
     await _audit?.append('File viewed', entryId);
   }
 
-  /// Seeds the in-memory last-accessed map from the audit log.
-  ///
-  /// The log already records every view with a timestamp, so access
-  /// times persist across restarts without any new on-disk metadata:
-  /// the log stores entry IDs only (DECISIONS #11), and the newest
-  /// `File viewed` event per entry wins. Values already recorded in
-  /// this session are kept.
   void _seedLastAccessedFromAudit() {
     final audit = _audit;
     if (audit == null) {
@@ -500,12 +979,21 @@ class VaultStore {
     return store;
   }
 
-  String _requirePassword() {
-    final password = _password;
-    if (password == null) {
+  void _requireUnlocked() {
+    if (!isUnlocked) {
       throw StateError('Vault is locked');
     }
-    return password;
+  }
+
+  static bool _bytesEqual(List<int> a, List<int> b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
   }
 
   static String _newId() {
