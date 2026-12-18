@@ -177,6 +177,14 @@ abstract final class CloudShareCode {
 /// a plaintext byte (Phase 4 plan; DECISIONS #16). Backup and
 /// restore work on the vault's on-disk layout directly and need no
 /// unlock, because they copy ciphertext.
+///
+/// Format v2 (issue #12): the vault manifest (`vault.json`, the
+/// vault DEK wrapped under the password KEK) is backed up with
+/// the containers — without it a restored v2 vault could not be
+/// opened by any password. It holds no plaintext secret. The
+/// biometric wrapped blob is never uploaded: its Keystore key
+/// cannot leave the device, so the blob would be dead weight and
+/// a needless copy.
 class CloudService {
   /// Creates a service over [client], rooted at [root] (the same
   /// root the vault and share stores use).
@@ -237,11 +245,12 @@ class CloudService {
   // ------------------------------------------------------------------
 
   /// Uploads the vault's encrypted containers exactly as they are
-  /// on disk — the verifier plus every file container — streamed,
-  /// one index row each. The audit log, settings, and share
-  /// records are local-only and are never uploaded (they are not
-  /// containers). Throws [CloudException] when there is no vault
-  /// or the cloud is unreachable.
+  /// on disk — the format-v2 manifest (when present), the verifier,
+  /// and every file container — streamed, one index row each. The
+  /// audit log, settings, share records, migration journal, and
+  /// biometric blob are local-only and are never uploaded. Throws
+  /// [CloudException] when there is no vault or the cloud is
+  /// unreachable.
   Future<CloudBackupResult> backupVault() async {
     _requireConfigured();
     final containers = await _containerFiles();
@@ -305,20 +314,25 @@ class CloudService {
   /// device's vault.
   ///
   /// The full set is staged first and every file is screened
-  /// (expected size, container magic and version) before anything
-  /// is swapped. The current `vault/` directory is then moved
+  /// (expected size, container magic and version, manifest shape)
+  /// before anything is swapped. A backup containing format-v2
+  /// containers without the manifest is refused: it could never
+  /// be opened. The current `vault/` directory is then moved
   /// aside intact to `vault-replaced-<timestamp>/` — ciphertext is
   /// never destroyed (AGENTS.md failure rules) — and the staged
   /// set becomes `vault/`. Its audit log starts fresh: the old
   /// one stays with the replaced directory, and the log's entry
   /// IDs belong to the replaced vault. The caller locks the app
   /// afterwards; the existing unlock flow, with the backup's vault
-  /// password, takes it from there.
+  /// password, takes it from there. Biometric unlock does not
+  /// survive a restore (its key is device-local) and must be
+  /// re-enrolled.
   Future<void> restoreBackup() async {
     _requireConfigured();
     final rows = await client.listObjects(kind: 'vault');
     final userId = await client.currentUserId();
     var hasVerifier = false;
+    var hasManifest = false;
     for (final row in rows) {
       final label = row.label;
       if (label == null || !_isContainerLabel(label)) {
@@ -329,6 +343,7 @@ class CloudService {
         );
       }
       hasVerifier = hasVerifier || label == 'vault.bitlock';
+      hasManifest = hasManifest || label == 'vault.json';
     }
     if (rows.isEmpty || !hasVerifier) {
       throw const CloudException(
@@ -341,21 +356,48 @@ class CloudService {
       await staging.delete(recursive: true);
     }
     await Directory('${staging.path}/files').create(recursive: true);
+    var sawV2Container = false;
     try {
       for (final row in rows) {
         final label = row.label!;
-        final dest = label == 'vault.bitlock'
+        final dest = label == 'vault.bitlock' || label == 'vault.json'
             ? File('${staging.path}/$label')
             : File('${staging.path}/files/$label');
         await client.downloadObject('$userId/$label', dest);
-        if (await dest.length() != row.sizeBytes ||
-            !await _looksLikeContainer(dest)) {
+        if (await dest.length() != row.sizeBytes) {
           throw const CloudException(
             CloudErrorKind.local,
             'A downloaded backup file failed its checks and the '
             'restore was stopped. Your current vault is untouched.',
           );
         }
+        if (label == 'vault.json') {
+          if (!await _looksLikeManifest(dest)) {
+            throw const CloudException(
+              CloudErrorKind.local,
+              'A downloaded backup file failed its checks and the '
+              'restore was stopped. Your current vault is untouched.',
+            );
+          }
+        } else {
+          final version = await _containerVersionOrNull(dest);
+          if (version == null) {
+            throw const CloudException(
+              CloudErrorKind.local,
+              'A downloaded backup file failed its checks and the '
+              'restore was stopped. Your current vault is untouched.',
+            );
+          }
+          sawV2Container = sawV2Container || version == 2;
+        }
+      }
+      if (sawV2Container && !hasManifest) {
+        throw const CloudException(
+          CloudErrorKind.local,
+          'The cloud backup is missing its vault manifest and '
+          'could not be opened, so it was not restored. Your '
+          'current vault is untouched.',
+        );
       }
     } on Object {
       if (await staging.exists()) {
@@ -581,10 +623,16 @@ class CloudService {
     }
   }
 
-  /// The vault's container files: the verifier plus every file
-  /// container, sorted by name so runs are deterministic.
+  /// The vault's backup files: the format-v2 manifest (when
+  /// present), the verifier, plus every file container, sorted by
+  /// name so runs are deterministic. The biometric blob and the
+  /// migration journal are deliberately never included.
   Future<List<File>> _containerFiles() async {
     final files = <File>[];
+    final manifest = File('${_vaultDir.path}/vault.json');
+    if (await manifest.exists()) {
+      files.add(manifest);
+    }
     final verifier = File('${_vaultDir.path}/vault.bitlock');
     if (await verifier.exists()) {
       files.add(verifier);
@@ -602,31 +650,44 @@ class CloudService {
   }
 
   static bool _isContainerLabel(String label) {
-    if (label == 'vault.bitlock') {
+    if (label == 'vault.bitlock' || label == 'vault.json') {
       return true;
     }
     return RegExp(r'^[0-9a-f]{32}\.bitlock$').hasMatch(label);
   }
 
   /// Cheap structural screen for a downloaded container: magic and
-  /// version bytes only. Authentication is the unlock flow's job,
-  /// with the vault password — this check exists to catch a wrong
-  /// or truncated download before it replaces anything.
-  static Future<bool> _looksLikeContainer(File file) async {
+  /// version bytes only (v1 or v2). Authentication is the unlock
+  /// flow's job, with the vault password — this check exists to
+  /// catch a wrong or truncated download before it replaces
+  /// anything. Returns the version, or null when not a container.
+  static Future<int?> _containerVersionOrNull(File file) async {
     final handle = await file.open();
     try {
       final head = await handle.read(5);
       if (head.length < 5) {
-        return false;
+        return null;
       }
       for (var i = 0; i < 4; i++) {
         if (head[i] != BitlockFormat.magic[i]) {
-          return false;
+          return null;
         }
       }
-      return head[4] == BitlockFormat.version;
+      return head[4] == 1 || head[4] == 2 ? head[4] : null;
     } finally {
       await handle.close();
+    }
+  }
+
+  /// Structural screen for a downloaded format-v2 manifest: it
+  /// must parse as a [VaultManifest]. Unwrapping it still needs
+  /// the vault password at unlock time.
+  static Future<bool> _looksLikeManifest(File file) async {
+    try {
+      VaultManifest.fromJson(jsonDecode(await file.readAsString()));
+      return true;
+    } on Object {
+      return false;
     }
   }
 

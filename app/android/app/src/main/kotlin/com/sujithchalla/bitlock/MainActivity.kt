@@ -2,13 +2,27 @@ package com.sujithchalla.bitlock
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.StatFs
 import android.provider.OpenableColumns
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
 import android.view.WindowManager
-import io.flutter.embedding.android.FlutterActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Main activity. Hosts the `bitlock/security` method channel used by
@@ -33,8 +47,20 @@ import java.io.FileOutputStream
  * incoming stream into the app's cache directory and hands Dart the
  * resulting path; Dart screens the container header and routes the
  * file to the Received tab. URIs and file contents are never logged.
+ *
+ * And the `bitlock/biometric` channel (format v2, issue #12): the
+ * vault DEK wrapped by an Android Keystore AES-256-GCM key that
+ * requires a fresh strong-biometric authentication for every use.
+ * Both enrolment (encrypt) and unlock (decrypt) run a
+ * BiometricPrompt with a CryptoObject, so the biometric check
+ * authorises the cryptographic operation itself, never a boolean
+ * gate in front of a readable secret. The key is invalidated when
+ * biometric enrolment changes; that surfaces to Dart as the
+ * `invalidated` error code so the app can wipe the blob and fall
+ * back to the vault password. The vault password never crosses
+ * this channel and is never stored.
  */
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     private var deepLinkChannel: MethodChannel? = null
     private var incomingFileChannel: MethodChannel? = null
     private var pendingIncomingFile: String? = null
@@ -83,6 +109,36 @@ class MainActivity : FlutterActivity() {
                 result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bitlock/biometric")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isAvailable" -> result.success(biometricAvailable())
+                    "enroll" -> {
+                        val dek = call.argument<ByteArray>("dek")
+                        val vaultId = call.argument<ByteArray>("vaultId")
+                        if (dek == null || vaultId == null) {
+                            result.error("bad_args", "Missing enrolment data", null)
+                        } else {
+                            enrollBiometric(dek, vaultId, result)
+                        }
+                    }
+                    "unlock" -> {
+                        val blob = call.argument<ByteArray>("blob")
+                        val vaultId = call.argument<ByteArray>("vaultId")
+                        if (blob == null || vaultId == null) {
+                            result.error("bad_args", "Missing unlock data", null)
+                        } else {
+                            unlockBiometric(blob, vaultId, result)
+                        }
+                    }
+                    "disable" -> {
+                        deleteBiometricKey()
+                        result.success(null)
+                    }
+                    "freeSpace" -> result.success(freeSpaceBytes())
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -99,6 +155,219 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Biometric vault-DEK wrapper (format v2)
+    // ------------------------------------------------------------------
+
+    private fun biometricAvailable(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return false
+        }
+        val manager = BiometricManager.from(this)
+        return manager.canAuthenticate(
+            BiometricManager.Authenticators.BIOMETRIC_STRONG,
+        ) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    /**
+     * Creates a fresh Keystore key and, after a biometric prompt
+     * authorises the encrypt operation, returns
+     * `iv[12] || ciphertext || tag[16]` wrapping [dek] with
+     * `ASCII("VAULT-DEK-BIO") || 0x02 || vaultId` as AAD.
+     */
+    private fun enrollBiometric(
+        dek: ByteArray,
+        vaultId: ByteArray,
+        result: MethodChannel.Result,
+    ) {
+        if (!biometricAvailable()) {
+            result.success(null)
+            return
+        }
+        try {
+            deleteBiometricKey()
+            val key = generateBiometricKey()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            showBiometricPrompt(
+                cipher,
+                onSuccess = { authorised ->
+                    try {
+                        authorised.updateAAD(biometricAad(vaultId))
+                        val wrapped = authorised.doFinal(dek)
+                        result.success(authorised.iv + wrapped)
+                    } catch (e: Exception) {
+                        deleteBiometricKey()
+                        result.success(null)
+                    }
+                },
+                onFailure = {
+                    deleteBiometricKey()
+                    result.success(null)
+                },
+            )
+        } catch (e: Exception) {
+            result.success(null)
+        }
+    }
+
+    /**
+     * After a biometric prompt authorises the decrypt operation,
+     * unwraps [blob] and returns the vault DEK. A permanently
+     * invalidated key (biometric enrolment changed) is reported
+     * with the `invalidated` error code; every other failure is a
+     * plain null so the UI falls back to the password generically.
+     */
+    private fun unlockBiometric(
+        blob: ByteArray,
+        vaultId: ByteArray,
+        result: MethodChannel.Result,
+    ) {
+        if (blob.size <= 12 + 16) {
+            result.success(null)
+            return
+        }
+        try {
+            val key = loadBiometricKey() ?: run {
+                result.error("invalidated", "Biometric key is gone", null)
+                return
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                key,
+                GCMParameterSpec(128, blob.copyOfRange(0, 12)),
+            )
+            showBiometricPrompt(
+                cipher,
+                onSuccess = { authorised ->
+                    try {
+                        authorised.updateAAD(biometricAad(vaultId))
+                        result.success(
+                            authorised.doFinal(blob.copyOfRange(12, blob.size)),
+                        )
+                    } catch (e: Exception) {
+                        result.success(null)
+                    }
+                },
+                onFailure = { result.success(null) },
+            )
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            result.error("invalidated", "Biometric key invalidated", null)
+        } catch (e: Exception) {
+            result.success(null)
+        }
+    }
+
+    private fun showBiometricPrompt(
+        cipher: Cipher,
+        onSuccess: (Cipher) -> Unit,
+        onFailure: () -> Unit,
+    ) {
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    authResult: BiometricPrompt.AuthenticationResult,
+                ) {
+                    val authorised = authResult.cryptoObject?.cipher
+                    if (authorised == null) {
+                        onFailure()
+                    } else {
+                        onSuccess(authorised)
+                    }
+                }
+
+                override fun onAuthenticationError(
+                    errorCode: Int,
+                    errString: CharSequence,
+                ) {
+                    onFailure()
+                }
+            },
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("BitLock")
+            .setSubtitle("Confirm it's you to use biometric unlock")
+            .setNegativeButtonText("Use password")
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG,
+            )
+            .build()
+        prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+    }
+
+    private fun biometricAad(vaultId: ByteArray): ByteArray =
+        "VAULT-DEK-BIO".toByteArray(Charsets.US_ASCII) +
+            byteArrayOf(2) +
+            vaultId
+
+    private fun generateBiometricKey(): SecretKey {
+        val generator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            "AndroidKeyStore",
+        )
+        fun spec(strongBox: Boolean): KeyGenParameterSpec {
+            val builder = KeyGenParameterSpec.Builder(
+                BIOMETRIC_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setUserAuthenticationRequired(true)
+                .setInvalidatedByBiometricEnrollment(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setUserAuthenticationParameters(
+                    0,
+                    KeyProperties.AUTH_BIOMETRIC_STRONG,
+                )
+            }
+            if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                builder.setIsStrongBoxBacked(true)
+            }
+            return builder.build()
+        }
+        // StrongBox preferred; TEE fallback is still hardware-backed
+        // on devices without a secure element. A software key is
+        // never requested.
+        try {
+            generator.init(spec(strongBox = true))
+            return generator.generateKey()
+        } catch (e: StrongBoxUnavailableException) {
+            generator.init(spec(strongBox = false))
+            return generator.generateKey()
+        }
+    }
+
+    private fun loadBiometricKey(): SecretKey? {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        return keyStore.getKey(BIOMETRIC_KEY_ALIAS, null) as? SecretKey
+    }
+
+    private fun deleteBiometricKey() {
+        try {
+            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (keyStore.containsAlias(BIOMETRIC_KEY_ALIAS)) {
+                keyStore.deleteEntry(BIOMETRIC_KEY_ALIAS)
+            }
+        } catch (e: Exception) {
+            // Best effort; a leftover key without its blob wraps
+            // nothing reachable.
+        }
+    }
+
+    private fun freeSpaceBytes(): Long? = try {
+        StatFs(filesDir.absolutePath).availableBytes
+    } catch (e: Exception) {
+        null
+    }
+
+    // ------------------------------------------------------------------
+    // Incoming share packages
+    // ------------------------------------------------------------------
+
     /**
      * If [intent] carries a file (ACTION_VIEW data or an
      * ACTION_SEND stream), copies it into the cache directory and
@@ -107,7 +376,7 @@ class MainActivity : FlutterActivity() {
      */
     private fun copyIncomingFile(intent: Intent?): String? {
         if (intent == null) {
-            return null
+            return null;
         }
         val uri: Uri? = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
@@ -150,5 +419,9 @@ class MainActivity : FlutterActivity() {
             .replace(Regex("[^A-Za-z0-9._-]"), "_")
             .trimStart('.')
         return cleaned.ifEmpty { "shared-package.bitlock" }
+    }
+
+    companion object {
+        private const val BIOMETRIC_KEY_ALIAS = "bitlock_biometric_wrap_v2"
     }
 }

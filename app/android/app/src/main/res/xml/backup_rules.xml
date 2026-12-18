@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- allowBackup is false; these rules are defence in depth so the
+     biometric wrapped blob (device-local, useless without its
+     Keystore key) and decrypted viewing temp files are excluded
+     even if backup is ever re-enabled. -->
+<full-backup-content>
+    <exclude domain="file" path="bitlock/vault/biometric.wrap"/>
+    <exclude domain="file" path="bitlock/vault/view-tmp/"/>
+</full-backup-content>

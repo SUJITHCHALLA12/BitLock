@@ -14,6 +14,7 @@ import 'app/bitlock_shell.dart';
 import 'app/deep_link_service.dart';
 import 'app/incoming_file_service.dart';
 import 'app/share_link.dart';
+import 'data/local/biometric_service.dart';
 import 'data/local/settings_store.dart';
 import 'data/local/share_store.dart';
 import 'data/local/vault_store.dart';
@@ -36,20 +37,23 @@ import 'theme/bitlock_theme.dart';
 ///
 /// Production wiring: [BitLockApp] owns a [VaultStore] rooted in the
 /// application documents directory. Creating a vault writes a real
-/// verifier container; unlocking derives keys with Argon2id via
-/// `bitlock_core` and fails closed on a wrong password; the shell is
-/// fed from the store's real entries and audit log. Opening an entry
-/// routes to its details screen, whose View / Export / Rename /
-/// Delete actions call the store; settings persist through a
-/// [SettingsStore]; share deep links route to the Received tab.
-/// Sharing is local-first (DECISIONS #15): a [ShareStore] over
-/// the same root creates encrypted share packages, records the
-/// real grants, and redeems received packages into the vault.
-/// Since Phase 4 an optional zero-knowledge cloud layer
-/// (DECISIONS #16) can also back up the vault's ciphertext and
-/// relay share packages through Supabase, configured only by
-/// dart-defines; it never sees a password, a key, or a plaintext
-/// byte, and no sample shares are shown.
+/// format-v2 manifest + verifier; unlocking unwraps the vault DEK
+/// with Argon2id via `bitlock_core` (migrating a legacy v1 vault on
+/// first unlock) and fails closed on a wrong password; biometric
+/// unlock, when enrolled, releases the same vault DEK through the
+/// Android Keystore. The shell is fed from the store's real entries
+/// and audit log. Opening an entry routes to its details screen,
+/// whose View / Export / Rename / Delete actions call the store;
+/// settings persist through a [SettingsStore]; share deep links
+/// route to the Received tab. Sharing is local-first (DECISIONS
+/// #15): a [ShareStore] over the same root creates encrypted share
+/// packages, records the real grants, and redeems received packages
+/// into the vault. Since Phase 4 an optional zero-knowledge cloud
+/// layer (DECISIONS #16) can also back up the vault's ciphertext
+/// (manifest included, biometric blob never) and relay share
+/// packages through Supabase, configured only by dart-defines; it
+/// never sees a password, a key, or a plaintext byte, and no sample
+/// shares are shown.
 ///
 /// When storage is unavailable (for example in widget tests without
 /// platform channels), the store stays unset and [BitLockRoot] falls
@@ -76,6 +80,12 @@ class _BitLockAppState extends State<BitLockApp>
   ShareCreation? _pendingUploadCreation;
   ShareDraft? _pendingUploadDraft;
   BitLockSettingsData _settings = const BitLockSettingsData();
+  final BiometricService _biometric = const BiometricService();
+
+  /// Whether the unlock screen may offer biometrics: the setting
+  /// is on, a wrapped blob exists, and no migration is pending.
+  /// Checked against disk, never assumed from the setting alone.
+  bool _biometricReady = false;
 
   /// Auto-lock request counter handed to the shell; incremented
   /// when the auto-lock delay elapses in the background.
@@ -229,7 +239,10 @@ class _BitLockAppState extends State<BitLockApp>
     try {
       final docs = await getApplicationDocumentsDirectory();
       final root = Directory('${docs.path}/bitlock');
-      final store = VaultStore(root);
+      final store = VaultStore(
+        root,
+        freeSpaceBytes: _biometric.freeSpaceBytes,
+      );
       final settingsStore = SettingsStore(File('${root.path}/settings.json'));
       final shareStore = ShareStore(root);
       final cloudService = CloudService.fromEnvironment(root);
@@ -238,6 +251,9 @@ class _BitLockAppState extends State<BitLockApp>
       // or killed session before anything can open a new one.
       await store.clearViewTempFiles();
       final has = await store.hasVault();
+      final biometricReady = settings.biometricUnlock &&
+          await store.hasBiometricBlob() &&
+          !await store.migrationPending;
       if (!mounted) {
         return;
       }
@@ -248,6 +264,7 @@ class _BitLockAppState extends State<BitLockApp>
         _cloudService = cloudService;
         _settings = settings;
         _hasVault = has;
+        _biometricReady = biometricReady;
       });
     } on Object {
       // Storage unavailable: leave the store unset (UI preview).
@@ -260,6 +277,113 @@ class _BitLockAppState extends State<BitLockApp>
     if (settingsStore != null) {
       unawaited(settingsStore.save(data));
     }
+    unawaited(_refreshBiometricReady());
+  }
+
+  Future<void> _refreshBiometricReady() async {
+    final store = _store;
+    if (store == null) {
+      return;
+    }
+    final ready = _settings.biometricUnlock &&
+        await store.hasBiometricBlob() &&
+        !await store.migrationPending;
+    if (mounted && ready != _biometricReady) {
+      setState(() {
+        _biometricReady = ready;
+      });
+    }
+  }
+
+  /// Settings biometric toggle. Enrolment wraps the unlocked
+  /// vault DEK under a fresh Keystore key (prompt-bound); disable
+  /// deletes the key and the blob. Returns true only when the
+  /// change really happened, so the toggle stays honest.
+  Future<bool> _biometricToggle(bool enable) async {
+    final store = _store;
+    if (store == null) {
+      return false;
+    }
+    if (!enable) {
+      await _biometric.disable();
+      await store.clearBiometricBlob();
+      await _refreshBiometricReady();
+      return true;
+    }
+    if (!store.isUnlocked || await store.migrationPending) {
+      return false;
+    }
+    final dek = store.vaultDekForBiometricEnroll();
+    final vaultId = store.vaultId;
+    if (dek == null || vaultId == null) {
+      return false;
+    }
+    try {
+      if (!await _biometric.isAvailable()) {
+        return false;
+      }
+      final blob = await _biometric.enroll(dek, vaultId);
+      if (blob == null) {
+        return false;
+      }
+      await store.saveBiometricBlob(blob);
+      return true;
+    } finally {
+      dek.fillRange(0, dek.length, 0);
+    }
+  }
+
+  /// Biometric unlock from the unlock screen. An invalidated
+  /// Keystore key (enrolment changed) wipes the blob, turns the
+  /// setting off, and falls back to the password field.
+  Future<bool> _biometricUnlock() async {
+    final store = _store;
+    if (store == null) {
+      return false;
+    }
+    final blob = await store.readBiometricBlob();
+    final vaultId = await store.manifestVaultId();
+    if (blob == null || vaultId == null) {
+      return false;
+    }
+    final List<int>? dek;
+    try {
+      dek = await _biometric.unlock(blob, vaultId);
+    } on BiometricInvalidatedException {
+      await store.clearBiometricBlob(audit: false);
+      _settings = _settings.copyWith(biometricUnlock: false);
+      final settingsStore = _settingsStore;
+      if (settingsStore != null) {
+        unawaited(settingsStore.save(_settings));
+      }
+      await _refreshBiometricReady();
+      _messengerKey.currentState?.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Your fingerprint settings changed, so biometric '
+            'unlock was turned off. Unlock with your password, '
+            'then turn it on again in Settings if you want it.',
+          ),
+        ),
+      );
+      return false;
+    }
+    if (dek == null) {
+      return false;
+    }
+    final ok = await store.unlockWithVaultDek(dek);
+    if (ok) {
+      await _refresh();
+    }
+    return ok;
+  }
+
+  Future<bool> _changePassword(String current, String next) async {
+    final store = _store;
+    if (store == null) {
+      return false;
+    }
+    return store.changePassword(current, next);
   }
 
   /// Whether cloud actions may run right now: the build carries
@@ -338,8 +462,10 @@ class _BitLockAppState extends State<BitLockApp>
       return 'Restore failed. Your current vault is untouched.';
     }
     // The restored vault has its own password; drop the current
-    // session so the normal unlock flow takes over.
+    // session so the normal unlock flow takes over. Biometric
+    // enrolment does not survive a restore (device-local key).
     _onLockVault();
+    await _refreshBiometricReady();
     return 'Backup restored. Unlock with the backup vault\u2019s '
         'password.';
   }
@@ -478,6 +604,7 @@ class _BitLockAppState extends State<BitLockApp>
     final ok = await store.unlock(password);
     if (ok) {
       await _refresh();
+      await _refreshBiometricReady();
     }
     return ok;
   }
@@ -988,6 +1115,10 @@ class _BitLockAppState extends State<BitLockApp>
       home: BitLockRoot(
         onCreateVault: store == null ? null : _createVault,
         onUnlockVault: store == null ? null : _unlockVault,
+        onBiometricUnlock:
+            store == null || !_biometricReady ? null : _biometricUnlock,
+        onBiometricToggle: store == null ? null : _biometricToggle,
+        onChangePassword: store == null ? null : _changePassword,
         onOpenEntry: store == null ? null : _openEntry,
         onAddFile: store == null ? null : _addFile,
         onLockVault: store == null ? null : _onLockVault,

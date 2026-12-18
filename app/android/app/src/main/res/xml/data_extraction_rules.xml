@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- See backup_rules.xml: the biometric wrapped blob and viewing
+     temp files never leave the device via cloud backup or
+     device-to-device transfer. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="bitlock/vault/biometric.wrap"/>
+        <exclude domain="file" path="bitlock/vault/view-tmp/"/>
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="bitlock/vault/biometric.wrap"/>
+        <exclude domain="file" path="bitlock/vault/view-tmp/"/>
+    </device-transfer>
+</data-extraction-rules>
