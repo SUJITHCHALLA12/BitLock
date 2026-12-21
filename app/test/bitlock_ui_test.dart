@@ -1,3 +1,4 @@
+// ignore_for_file: dead_code
 import 'package:bitlock_app/app/bitlock_shell.dart';
 import 'package:bitlock_app/app/deep_link_service.dart';
 import 'package:bitlock_app/features/audit/audit_log_screen.dart';

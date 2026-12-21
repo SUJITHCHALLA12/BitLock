@@ -1,3 +1,4 @@
+// ignore_for_file: dead_code
 import 'package:bitlock_app/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 
