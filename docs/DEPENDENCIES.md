@@ -29,3 +29,20 @@ Phase 4 share-fix note (2026-12-05): `share_plus` is the standard share-sheet pl
 Phase 4 note (2026-12-05): `http` was chosen over the `supabase_flutter` SDK deliberately (DECISIONS #16). The cloud layer needs only anonymous auth, object storage, table reads/writes, and one RPC; plain REST over `http` keeps the dependency surface to a single small package instead of the SDK's transitive tree (realtime, storage and auth clients, platform plugins), and every request the app makes stays visible in one auditable client. No existing dependency could serve: the app previously made no network calls at all. Exact resolved version is pinned in `app/pubspec.lock`.
 
 Exact resolved versions are pinned by `app/pubspec.lock` when `flutter pub get` runs; review the lockfile diff whenever a constraint changes.
+
+## Android dependencies (format v2, added 2026-12-18)
+
+Direct dependencies declared for the Android app
+(`app/android/app/build.gradle`):
+
+| Package | Purpose | License | Version | Last release date |
+|---|---|---|---|---|
+| androidx.biometric:biometric | BiometricPrompt with a CryptoObject bound to the Keystore vault-DEK wrapping key (issue #12) | Apache-2.0 | 1.1.0 (2021-01-27) | 2026-12-02 (1.4.0) |
+
+Why not an existing dependency: no current dependency can drive
+a `BiometricPrompt` with a `CryptoObject`; `local_auth` was
+rejected in the design doc because its prompt is not
+cryptographically bound to key release. 1.1.0 is the stable
+AndroidX release line compatible with the project's compile
+SDK; it pulls `androidx.fragment` transitively, which is also
+why `MainActivity` now extends `FlutterFragmentActivity`.

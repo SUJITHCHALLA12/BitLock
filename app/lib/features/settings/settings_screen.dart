@@ -25,8 +25,10 @@ class BitLockSettingsData {
   /// Zero means lock immediately when the app leaves the foreground.
   final int autoLockMinutes;
 
-  /// Whether biometric unlock is offered (key release still goes
-  /// through the device-protected key store).
+  /// Whether biometric unlock is enrolled. The toggle only flips
+  /// after the Keystore enrolment really happened (or the key and
+  /// blob were really deleted); see
+  /// [SettingsScreen.onBiometricToggle].
   final bool biometricUnlock;
 
   /// Whether non-sensitive notifications are enabled.
@@ -77,6 +79,8 @@ class SettingsScreen extends StatefulWidget {
     required this.onOpenAuditLog,
     required this.onOpenShareManagement,
     this.appVersion,
+    this.onBiometricToggle,
+    this.onChangePassword,
     this.cloudConfigured = false,
     this.onCloudConnect,
     this.onCloudBackUp,
@@ -109,6 +113,16 @@ class SettingsScreen extends StatefulWidget {
   /// package_info_plus, so About can never drift from pubspec.
   /// Tests and previews may pass an explicit label.
   final String? appVersion;
+
+  /// Enrols (true) or disables (false) biometric unlock through
+  /// the Android Keystore. The toggle flips only when this
+  /// returns true. Null in the UI preview, where the toggle is
+  /// shown disabled rather than pretending.
+  final Future<bool> Function(bool enable)? onBiometricToggle;
+
+  /// Changes the vault password (current, new). Null in the UI
+  /// preview, where the row is hidden.
+  final Future<bool> Function(String current, String next)? onChangePassword;
 
   /// Whether this build carries cloud configuration (the
   /// SUPABASE_URL / SUPABASE_ANON_KEY dart-defines). When false,
@@ -143,6 +157,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late BitLockSettingsData _data;
   bool _clearing = false;
+  bool _biometricBusy = false;
   String? _cloudBusy;
   bool _cloudConnecting = false;
   CloudConnectResult? _cloudConnectResult;
@@ -211,6 +226,162 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _data = next;
     });
     widget.onChanged(next);
+  }
+
+  /// Biometric toggle: the switch flips only after enrolment /
+  /// disable really happened in the Keystore layer. Turning it on
+  /// names the threat delta first — any enrolled biometric opens
+  /// the vault, and it replaces the password rather than adding
+  /// to it.
+  Future<void> _toggleBiometric(bool value) async {
+    final toggle = widget.onBiometricToggle;
+    if (toggle == null || _biometricBusy) {
+      return;
+    }
+    if (value) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (BuildContext dialogContext) {
+          return AlertDialog(
+            title: const Text('Turn on biometric unlock?'),
+            content: const Text(
+              'Any fingerprint or face enrolled on this phone will '
+              'be able to open your vault, instead of your '
+              'password — not in addition to it. Your password '
+              'still works and is never stored. If you add or '
+              'remove a fingerprint later, biometric unlock turns '
+              'itself off and asks for your password.',
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('Turn on'),
+              ),
+            ],
+          );
+        },
+      );
+      if (confirmed != true || !mounted) {
+        return;
+      }
+    }
+    setState(() {
+      _biometricBusy = true;
+    });
+    final ok = await toggle(value);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _biometricBusy = false;
+    });
+    if (ok) {
+      _update(_data.copyWith(biometricUnlock: value));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            value
+                ? 'Biometric unlock could not be turned on. '
+                    'Check that a fingerprint or face is enrolled '
+                    'on this phone.'
+                : 'Biometric unlock could not be turned off.',
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Change-password dialog. The re-wrap itself is the store's
+  /// atomic manifest swap; this only collects and confirms.
+  Future<void> _changePassword() async {
+    final change = widget.onChangePassword;
+    if (change == null) {
+      return;
+    }
+    final currentController = TextEditingController();
+    final nextController = TextEditingController();
+    final confirmController = TextEditingController();
+    final submitted = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('Change vault password'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              TextField(
+                controller: currentController,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'Current password',
+                ),
+              ),
+              TextField(
+                controller: nextController,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'New password',
+                ),
+              ),
+              TextField(
+                controller: confirmController,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'Confirm new password',
+                ),
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Change'),
+            ),
+          ],
+        );
+      },
+    );
+    if (submitted != true || !mounted) {
+      return;
+    }
+    if (nextController.text.isEmpty ||
+        nextController.text != confirmController.text) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('The new passwords do not match.'),
+        ),
+      );
+      return;
+    }
+    final ok = await change(currentController.text, nextController.text);
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Vault password changed.'
+              : 'The current password did not match, so nothing '
+                  'was changed.',
+        ),
+      ),
+    );
   }
 
   static String _autoLockLabel(int minutes) {
@@ -507,8 +678,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Text(
               'How BitLock handles your files:\n\n'
               '• Files are encrypted on this device with per-file '
-              'keys wrapped by a key derived from your vault '
-              'password.\n\n'
+              'keys wrapped by your vault key. Your password (or, '
+              'if you turn it on, your fingerprint) unlocks that '
+              'vault key — either one, not both together. Your '
+              'password itself is never stored.\n\n'
               '• The sharing backend stores ciphertext only — it '
               'never receives your password or plaintext file keys, '
               'and share tokens are stored as hashes.\n\n'
@@ -564,11 +737,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SwitchListTile(
             secondary: const Icon(Icons.fingerprint),
             title: const Text('Biometric unlock'),
+            subtitle: const Text(
+              'Open the vault with your fingerprint instead of '
+              'your password',
+            ),
             value: _data.biometricUnlock,
-            onChanged: (bool value) {
-              _update(_data.copyWith(biometricUnlock: value));
-            },
+            onChanged: widget.onBiometricToggle == null || _biometricBusy
+                ? null
+                : _toggleBiometric,
           ),
+          if (widget.onChangePassword != null)
+            ListTile(
+              leading: const Icon(Icons.key_outlined),
+              title: const Text('Change vault password'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _changePassword,
+            ),
           const Divider(),
           const SectionHeader(title: 'Preferences'),
           SwitchListTile(
