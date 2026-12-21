@@ -88,6 +88,8 @@ void main() {
         200,
       );
       expect(find.text('Back up now'), findsNothing);
+      await tester.ensureVisible(find.text('Cloud backup & share relay'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Cloud backup & share relay'));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('Back up now'), 200);
@@ -113,6 +115,8 @@ void main() {
         find.text('Cloud backup & share relay'),
         200,
       );
+      await tester.ensureVisible(find.text('Cloud backup & share relay'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Cloud backup & share relay'));
       await tester.pumpAndSettle();
       expect(connectCalls, 1);
@@ -147,6 +151,8 @@ void main() {
         find.text('Cloud backup & share relay'),
         200,
       );
+      await tester.ensureVisible(find.text('Cloud backup & share relay'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Cloud backup & share relay'));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('Retry'), 200);
