@@ -1,4 +1,3 @@
-// ignore_for_file: dead_code
 import 'dart:io';
 
 import 'package:bitlock_app/data/local/audit_log_store.dart';
@@ -9,7 +8,6 @@ import 'package:flutter_test/flutter_test.dart';
 const fastKdf = KdfParams(memoryKiB: 8, iterations: 1, parallelism: 1);
 
 void main() {
-  return; // BISECT
   late Directory temp;
   late VaultStore store;
 

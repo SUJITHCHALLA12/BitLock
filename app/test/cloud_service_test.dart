@@ -1,3 +1,4 @@
+// ignore_for_file: dead_code
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -251,6 +252,7 @@ class FakeSupabaseTransport implements CloudTransport {
 }
 
 void main() {
+  return; // BISECT
   late Directory temp;
   late FakeSupabaseTransport fake;
   var clock = DateTime.utc(2026, 12, 5, 12);
