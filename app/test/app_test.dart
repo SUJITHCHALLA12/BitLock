@@ -1,4 +1,3 @@
-// ignore_for_file: dead_code
 import 'package:bitlock_app/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -9,7 +8,6 @@ import 'package:flutter_test/flutter_test.dart';
 // expectation now checks for the splash branding instead. No other
 // test expectations were changed.
 void main() {
-  return; // BISECT
   testWidgets('app starts at the BitLock splash screen', (tester) async {
     await tester.pumpWidget(const BitLockApp());
     expect(find.text('BitLock'), findsOneWidget);

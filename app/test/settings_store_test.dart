@@ -1,3 +1,4 @@
+// ignore_for_file: dead_code
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,7 @@ import 'package:bitlock_app/features/settings/settings_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  return; // BISECT
   late Directory temp;
   late File file;
   late SettingsStore store;

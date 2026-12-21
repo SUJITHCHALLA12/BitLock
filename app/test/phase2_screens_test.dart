@@ -1,4 +1,3 @@
-// ignore_for_file: dead_code
 import 'package:bitlock_app/features/audit/audit_log_screen.dart';
 import 'package:bitlock_app/features/vault/sample_vault_data.dart';
 import 'package:bitlock_app/features/vault/unlock_vault_screen.dart';
@@ -8,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  return; // BISECT
   testWidgets('vault home lists the entries it is given', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
