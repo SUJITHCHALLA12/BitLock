@@ -306,4 +306,38 @@ void main() {
       expect(await File('$v2.part').exists(), isFalse);
     });
   });
+
+  test('v2 header known-answer vector is stable', () async {
+    final vector = jsonDecode(
+      await File('test/vectors/header_mac_v2.json').readAsString(),
+    ) as Map<String, dynamic>;
+    List<int> hex(String v) => <int>[
+          for (var i = 0; i < v.length; i += 2)
+            int.parse(v.substring(i, i + 2), radix: 16),
+        ];
+    final header = BitlockHeaderV2(
+      fileId: hex(vector['fileId'] as String),
+      vaultId: hex(vector['vaultId'] as String),
+      wrappedDek: hex(vector['wrappedDek'] as String),
+      chunkSize: vector['chunkSize'] as int,
+      plaintextLength: vector['plaintextLength'] as int,
+      chunkAadMac: hex(vector['chunkAadMac'] as String),
+    );
+    expect(header.prefixBytes(), hex(vector['prefix'] as String));
+    final subkeys = await deriveVaultSubkeys(hex(vector['vaultDek'] as String));
+    expect(await subkeys.kek.extractBytes(), hex(vector['fileKek'] as String));
+    expect(
+      await subkeys.headerMacKey.extractBytes(),
+      hex(vector['headerMacKey'] as String),
+    );
+    expect(
+      await computeHeaderMac(subkeys.headerMacKey, header.prefixBytes()),
+      hex(vector['mac16'] as String),
+    );
+    final parsed = BitlockHeaderV2.parse(
+      <int>[...header.prefixBytes(), ...hex(vector['mac16'] as String)],
+    );
+    expect(parsed.header.vaultId, header.vaultId);
+    expect(parsed.mac, hex(vector['mac16'] as String));
+  });
 }

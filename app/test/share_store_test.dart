@@ -11,7 +11,6 @@ import 'package:flutter_test/flutter_test.dart';
 const fastKdf = KdfParams(memoryKiB: 8, iterations: 1, parallelism: 1);
 
 void main() {
-  return; // DIAGNOSTIC ONLY
   late Directory temp;
   late VaultStore ownerVault;
   late ShareStore ownerShares;

@@ -365,4 +365,14 @@ void main() {
       );
     });
   });
+
+  test('password change is refused while migration is pending', () async {
+    final store = VaultStore(root, kdf: fastKdf);
+    expect(await store.createVault('old'), isTrue);
+    await File('${root.path}/vault/migration.json')
+        .writeAsString('{}', flush: true);
+    expect(await store.changePassword('old', 'new'), isFalse);
+    await File('${root.path}/vault/migration.json').delete();
+    expect(await store.changePassword('old', 'new'), isTrue);
+  });
 }

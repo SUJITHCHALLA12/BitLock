@@ -246,11 +246,18 @@ class _BitLockAppState extends State<BitLockApp>
       final settingsStore = SettingsStore(File('${root.path}/settings.json'));
       final shareStore = ShareStore(root);
       final cloudService = CloudService.fromEnvironment(root);
-      final settings = await settingsStore.load();
+      var settings = await settingsStore.load();
       // Sweep decrypted viewing temp files left behind by a crashed
       // or killed session before anything can open a new one.
       await store.clearViewTempFiles();
       final has = await store.hasVault();
+      // Reconcile a stale biometric-enabled setting with no blob
+      // (upgrade/restore): turn it off and persist, so Settings
+      // never claims an enrolment that does not exist.
+      if (settings.biometricUnlock && !await store.hasBiometricBlob()) {
+        settings = settings.copyWith(biometricUnlock: false);
+        await settingsStore.save(settings);
+      }
       final biometricReady = settings.biometricUnlock &&
           await store.hasBiometricBlob() &&
           !await store.migrationPending;

@@ -35,9 +35,9 @@ Exact resolved versions are pinned by `app/pubspec.lock` when `flutter pub get` 
 Direct dependencies declared for the Android app
 (`app/android/app/build.gradle`):
 
-| Package | Purpose | License | Version |
-|---|---|---|---|
-| androidx.biometric:biometric | BiometricPrompt with a CryptoObject bound to the Keystore vault-DEK wrapping key (issue #12) | Apache-2.0 | 1.1.0 |
+| Package | Purpose | License | Version | Last release date |
+|---|---|---|---|---|
+| androidx.biometric:biometric | BiometricPrompt with a CryptoObject bound to the Keystore vault-DEK wrapping key (issue #12) | Apache-2.0 | 1.1.0 (2021-01-27) | 2026-12-02 (1.4.0) |
 
 Why not an existing dependency: no current dependency can drive
 a `BiometricPrompt` with a `CryptoObject`; `local_auth` was

@@ -193,6 +193,19 @@ class VaultStore {
       );
     } on Object {
       created.dek.fillRange(0, created.dek.length, 0);
+      // Creation failed part-way: remove any manifest/verifier so
+      // hasVault() does not report a vault that can never unlock
+      // and a retry is not rejected (Codex P2, PR #17).
+      for (final partial in <File>[
+        _manifestFile,
+        _manifestBackupFile,
+        File('${_manifestFile.path}.tmp'),
+        _verifierFile,
+      ]) {
+        if (await partial.exists()) {
+          await partial.delete();
+        }
+      }
       return false;
     } finally {
       if (await seed.exists()) {
@@ -380,6 +393,13 @@ class VaultStore {
     String currentPassword,
     String newPassword,
   ) async {
+    // Refuse while a v1 -> v2 migration is pending: remaining v1
+    // containers still need the old password, so re-wrapping only
+    // the manifest would strand them (Codex P1, PR #17). Unlock
+    // once to finish migration, then change the password.
+    if (await _journalFile.exists()) {
+      return false;
+    }
     final manifest = await _loadManifest();
     if (manifest == null) {
       return false;

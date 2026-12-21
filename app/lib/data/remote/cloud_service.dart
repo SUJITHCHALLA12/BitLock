@@ -253,6 +253,17 @@ class CloudService {
   /// unreachable.
   Future<CloudBackupResult> backupVault() async {
     _requireConfigured();
+    // Refuse while a v1 -> v2 migration is pending: the journal
+    // is never uploaded, so a restore of the mixed v1/v2 set
+    // could not resume migration and v1 files would be stranded
+    // (Codex P1, PR #17).
+    if (await File('${_vaultDir.path}/migration.json').exists()) {
+      throw const CloudException(
+        CloudErrorKind.local,
+        'Vault migration is still in progress. Unlock the vault '
+        'to finish it before backing up.',
+      );
+    }
     final containers = await _containerFiles();
     if (containers.isEmpty) {
       throw const CloudException(
@@ -684,6 +695,11 @@ class CloudService {
   /// the vault password at unlock time.
   static Future<bool> _looksLikeManifest(File file) async {
     try {
+      // Bound the size before parsing: a real manifest is a few
+      // hundred bytes; reject anything oversized unread.
+      if (await file.length() > 64 * 1024) {
+        return false;
+      }
       VaultManifest.fromJson(jsonDecode(await file.readAsString()));
       return true;
     } on Object {
