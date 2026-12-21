@@ -323,9 +323,9 @@ void main() {
       plaintextLength: vector['plaintextLength'] as int,
       chunkAadMac: hex(vector['chunkAadMac'] as String),
     );
-    expect(header.prefixBytes(), hex(vector['prefix'] as String));
+    expect(header.prefixBytes(), hex(vector['prefix'] as String), reason: 'prefix');
     final subkeys = await deriveVaultSubkeys(hex(vector['vaultDek'] as String));
-    expect(await subkeys.kek.extractBytes(), hex(vector['fileKek'] as String));
+    expect(await subkeys.kek.extractBytes(), hex(vector['fileKek'] as String), reason: 'fileKek');
     expect(
       await subkeys.headerMacKey.extractBytes(),
       hex(vector['headerMacKey'] as String),

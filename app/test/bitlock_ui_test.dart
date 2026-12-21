@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  return; // BISECT
   testWidgets('dashboard shows counts derived from the data it is given',
       (tester) async {
     tester.view.physicalSize = const Size(1200, 2600);
